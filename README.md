@@ -12,6 +12,8 @@ PyTorch conversion libraries use the same buffer infrastructure.
   `cuda_buffer_py` allocation, scoped read/write handles, and copies for Python.
 - [`qc_buffer_backend`](qc_buffer_backend/README.md) -- Qualcomm buffer backend
   packages for HTP-CPU zero-copy sharing using dma-buf memory.
+- [`cuda_core_vendor`](cuda_core_vendor/README.md) -- Pinned `cuda-core` Rust
+  sources and Cargo dependencies.
 - **libtorch_vendor** -- CPU LibTorch provider.
 - **libtorch_cuda_vendor** -- CUDA LibTorch provider.
 - **python3_torch_vendor** -- CPU Python Torch provider.
