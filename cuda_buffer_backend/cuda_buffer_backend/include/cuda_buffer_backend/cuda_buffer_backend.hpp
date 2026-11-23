@@ -15,6 +15,8 @@
 #ifndef CUDA_BUFFER_BACKEND__CUDA_BUFFER_BACKEND_HPP_
 #define CUDA_BUFFER_BACKEND__CUDA_BUFFER_BACKEND_HPP_
 
+#include <sys/types.h>
+
 #include <cstring>
 #include <memory>
 #include <mutex>
@@ -24,6 +26,7 @@
 #include <utility>
 #include <vector>
 
+#include "cuda_buffer/cuda_buffer.hpp"
 #include "cuda_buffer/cuda_buffer_impl.hpp"
 #include "cuda_buffer/host_endpoint_manager.hpp"
 #include "rosidl_buffer_backend/buffer_backend.hpp"
@@ -31,7 +34,10 @@
 namespace cuda_buffer_backend
 {
 
-/// \brief CUDA buffer backend plugin for zero-copy GPU memory sharing via VMM IPC.
+/// \brief CUDA buffer backend plugin for zero-copy GPU memory sharing.
+/// \details Every buffer has a storage kind (CUDA VMM or NvSci), and each
+/// one is shared the way its kind allows. A subscriber that cannot import a
+/// buffer's kind gets that message over the CPU path.
 class CudaBufferBackend : public rosidl::BufferBackend
 {
 public:
@@ -44,7 +50,7 @@ public:
   /// version, gets every message over the CPU path. Change it whenever
   /// CudaBufferDescriptor changes. It travels in the endpoint's user data, so
   /// it must not contain ',', ';' or '='.
-  static constexpr const char * kDescriptorVersion = "descriptor-v2";
+  static constexpr const char * kDescriptorVersion = "descriptor-v3";
 
   CudaBufferBackend();
   ~CudaBufferBackend() override = default;
@@ -82,14 +88,21 @@ public:
 private:
   std::shared_ptr<host_endpoint_manager::HostEndpointManager> get_endpoint_manager() const;
 
-  /// Whether a peer can import a CUDA descriptor from this process: it is in
-  /// this process, or on this host with the same device and uid.
-  /// \details Storage kinds are not negotiated. A peer's ipc_capable flag
-  /// means that it can import VMM, which is the only kind. A subscriber that
-  /// is sent a descriptor it cannot import gets an empty buffer, not the CPU
-  /// path, so a second kind must come with peers advertising the kinds they
-  /// import and with a check of the buffer's kind against them.
-  static bool can_import_descriptor(
+  /// What can be sent to one subscriber, decided once per endpoint.
+  struct ShareDecision
+  {
+    /// Storage kinds whose buffers the subscriber can import from here.
+    StorageKindMask kinds{0};
+    /// Its process.
+    pid_t pid{0};
+    /// Depth of its KEEP_LAST history, or 0 if unknown.
+    uint32_t history_depth{0};
+  };
+
+  /// The storage kinds a peer can import from this process: those it is
+  /// able to import, if it is in this process, or on this host with the same
+  /// device and uid.
+  static StorageKindMask shareable_kinds(
     const host_endpoint_manager::LocalityInfo & peer,
     const host_endpoint_manager::HostEndpointManager & manager);
 
@@ -97,7 +110,7 @@ private:
   mutable std::mutex manager_mutex_;
 
   mutable std::unordered_map<
-    host_endpoint_manager::GidKey, bool,
+    host_endpoint_manager::GidKey, ShareDecision,
     host_endpoint_manager::GidKeyHash> ipc_decision_cache_;
   mutable std::mutex ipc_cache_mutex_;
 };

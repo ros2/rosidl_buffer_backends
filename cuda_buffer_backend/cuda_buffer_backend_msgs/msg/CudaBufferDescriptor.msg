@@ -28,7 +28,26 @@ uint64 ipc_uid                 # Unique ID per publish for staleness detection
 uint8[64] ipc_event_handle     # cudaIpcEventHandle_t (64 bytes)
 
 # The storage kind of the buffer this descriptor is for
-# (cuda_buffer_backend::StorageKind). The subscriber selects the import path
-# by it. The vmm_* fields and ipc_event_handle are VMM only.
+# (cuda_buffer_backend::StorageKind). The vmm_* fields and ipc_event_handle are
+# VMM only; ipc_uid is used by every kind.
 uint8 STORAGE_KIND_VMM=0
+uint8 STORAGE_KIND_NVSCI=1
 uint8 storage_kind
+
+# IPC metadata for NvSci-based zero-copy sharing. The buffer and sync objects
+# themselves travel over the NvSciIpc channel between the two processes; the
+# ids say which of them this message refers to. A descriptor for another
+# process is valid for that one subscriber only.
+int32 nvsci_pid                # Publisher process ID
+uint64 nvsci_buffer_id         # Block id in the publisher process
+uint32 nvsci_sync_channel_id   # Sync object the fence belongs to
+bool nvsci_has_fence           # False if the buffer was never written
+uint8[56] nvsci_fence          # NvSciSyncFenceIpcExportDescriptor (56 bytes)
+# The publisher's id of the NvSciIpc connection the objects were sent on (0
+# within a process). A subscriber refuses a descriptor of another connection.
+uint64 nvsci_connection
+# The publisher numbers the descriptors it sends to each subscriber; the
+# subscriber reports back the highest one it has handled, and the publisher
+# reuses a block once nobody it was sent to can still import it.
+uint32 nvsci_stream
+uint64 nvsci_seq
