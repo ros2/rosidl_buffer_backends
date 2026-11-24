@@ -48,9 +48,9 @@ public:
   /// misread each other's descriptors. A peer that advertises "cuda" with any
   /// other metadata, including the empty metadata of builds from before this
   /// version, gets every message over the CPU path. Change it whenever
-  /// CudaBufferDescriptor changes. It travels in the endpoint's user data, so
-  /// it must not contain ',', ';' or '='.
-  static constexpr const char * kDescriptorVersion = "descriptor-v3";
+  /// CudaBufferDescriptor or a message it contains changes. It travels in the
+  /// endpoint's user data, so it must not contain ',', ';' or '='.
+  static constexpr const char * kDescriptorVersion = "descriptor-v4";
 
   CudaBufferBackend();
   ~CudaBufferBackend() override = default;

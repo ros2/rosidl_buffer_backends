@@ -425,8 +425,9 @@ TEST_F(CudaBufferBackendTest, DescriptorOnlyForKindsThePeerImports)
 }
 
 // Needs an IPC-capable CUDA device. A descriptor for a same-host peer that can
-// import it names the storage kind of the buffer and carries that kind's
-// fields, and the import path that storage_kind selects maps the buffer back.
+// import it names the storage kind of the buffer and carries only that
+// kind's entry, and the import path that storage_kind selects maps the
+// buffer back.
 TEST_F(CudaBufferBackendTest, DescriptorNamesItsStorageKind)
 {
   if (!cuda_buffer_backend::vmm_ipc_supported()) {
@@ -475,18 +476,20 @@ TEST_F(CudaBufferBackendTest, DescriptorNamesItsStorageKind)
   ASSERT_NE(nullptr, descriptor);
   const auto & d = *std::static_pointer_cast<CudaBufferDescriptor>(descriptor);
   EXPECT_EQ(CudaBufferDescriptor::STORAGE_KIND_VMM, d.storage_kind);
-  EXPECT_TRUE(d.use_ipc);
   EXPECT_EQ(1024u, d.size);
-  EXPECT_EQ(static_cast<int32_t>(getpid()), d.vmm_pid);
-  EXPECT_FALSE(d.vmm_socket_path.empty());
+  ASSERT_EQ(1u, d.vmm.size());
+  EXPECT_TRUE(d.nvsci.empty());
+  EXPECT_EQ(static_cast<int32_t>(getpid()), d.vmm[0].pid);
+  EXPECT_FALSE(d.vmm[0].socket_path.empty());
   EXPECT_EQ(1024u, imported_size);
 }
 
-// Needs an IPC-capable CUDA device. Two same-host peers that can import VMM
+// Needs a VMM IPC-capable device. Two same-host peers that can import VMM
 // differ only in the descriptor version they advertise. The one with this
-// build's version gets a descriptor; the one without a version (a build from
-// before it existed) and one with another version get the CPU path, also
-// once the RMW asks for a descriptor after discovery said no.
+// build's version gets a descriptor holding just the VMM entry; the one
+// without a version (a build from before it existed) and one with another
+// version get the CPU path, also once the RMW asks for a descriptor after
+// discovery said no.
 TEST_F(CudaBufferBackendTest, DescriptorOnlyForPeersWithThisDescriptorVersion)
 {
   if (!cuda_buffer_backend::vmm_ipc_supported()) {
@@ -543,7 +546,17 @@ TEST_F(CudaBufferBackendTest, DescriptorOnlyForPeersWithThisDescriptorVersion)
 
     ASSERT_TRUE(registered);
     EXPECT_EQ(c.expect_descriptor, discovered.first) << "metadata '" << c.metadata << "'";
-    EXPECT_EQ(c.expect_descriptor, descriptor != nullptr) << "metadata '" << c.metadata << "'";
+    ASSERT_EQ(c.expect_descriptor, descriptor != nullptr) << "metadata '" << c.metadata << "'";
+    if (descriptor) {
+      const auto & d = *std::static_pointer_cast<CudaBufferDescriptor>(descriptor);
+      EXPECT_EQ(CudaBufferDescriptor::STORAGE_KIND_VMM, d.storage_kind);
+      EXPECT_EQ(1024u, d.size);
+      EXPECT_NE(0u, d.ipc_uid);
+      ASSERT_EQ(1u, d.vmm.size());
+      EXPECT_TRUE(d.nvsci.empty());
+      EXPECT_EQ(static_cast<int32_t>(getpid()), d.vmm[0].pid);
+      EXPECT_FALSE(d.vmm[0].socket_path.empty());
+    }
   }
 }
 
@@ -570,7 +583,7 @@ void collect_warnings(
 
 // Needs a CUDA device. The subscriber selects the import path by the
 // descriptor's storage_kind. A kind it does not know is not handed to the VMM
-// import, even with the VMM fields filled in: the descriptor is dropped like
+// import, even with the VMM entry filled in: the descriptor is dropped like
 // a failed import, and the subscriber gets an empty buffer instead of an
 // exception out of the RMW.
 TEST_F(CudaBufferBackendTest, DescriptorOfUnknownStorageKindIsDropped)
@@ -586,11 +599,11 @@ TEST_F(CudaBufferBackendTest, DescriptorOfUnknownStorageKindIsDropped)
   CudaBufferDescriptor descriptor;
   descriptor.size = 1024;
   descriptor.element_type_name = typeid(uint8_t).name();
-  descriptor.use_ipc = true;
-  descriptor.vmm_pid = static_cast<int32_t>(getpid());
-  descriptor.vmm_block_size = 1024;
-  descriptor.vmm_socket_path = "/nonexistent/cuda_buffer_backend_test.sock";
   descriptor.storage_kind = 0xff;
+  descriptor.vmm.resize(1);
+  descriptor.vmm[0].pid = static_cast<int32_t>(getpid());
+  descriptor.vmm[0].block_size = 1024;
+  descriptor.vmm[0].socket_path = "/nonexistent/cuda_buffer_backend_test.sock";
 
   ASSERT_EQ(RCUTILS_RET_OK, rcutils_logging_initialize());
   g_warnings.clear();
@@ -688,6 +701,36 @@ TEST_F(CudaBufferBackendTest, DescriptorVersionMismatchIsReportedPerPeerKind)
     EXPECT_EQ(c.expect_severity, g_log[0].first) << label << ": " << g_log[0].second;
     EXPECT_NE(std::string::npos, g_log[0].second.find(c.expect_text))
       << label << ": " << g_log[0].second;
+  }
+}
+
+// Needs a CUDA device. A descriptor that names a kind but carries no entry
+// for it is dropped like a failed import: the subscriber gets an empty buffer
+// instead of an exception out of the RMW.
+TEST_F(CudaBufferBackendTest, DescriptorWithoutKindEntryIsDropped)
+{
+  int device_count = 0;
+  if (cudaGetDeviceCount(&device_count) != cudaSuccess || device_count == 0) {
+    (void)cudaGetLastError();
+    GTEST_SKIP() << "needs a CUDA device";
+  }
+  rmw_topic_endpoint_info_t endpoint_info;
+  std::memset(&endpoint_info, 0, sizeof(endpoint_info));
+
+  for (uint8_t kind : {CudaBufferDescriptor::STORAGE_KIND_VMM,
+      CudaBufferDescriptor::STORAGE_KIND_NVSCI, uint8_t{0xff}})
+  {
+    CudaBufferDescriptor descriptor;
+    descriptor.size = 1024;
+    descriptor.element_type_name = typeid(uint8_t).name();
+    descriptor.storage_kind = kind;
+
+    std::unique_ptr<void, void (*)(void *)> impl{nullptr, [](void *) {}};
+    ASSERT_NO_THROW(impl = backend_->from_descriptor_with_endpoint(&descriptor, endpoint_info))
+      << "kind " << static_cast<int>(kind);
+    ASSERT_NE(nullptr, impl.get());
+    EXPECT_EQ(0u, static_cast<rosidl::BufferImplBase<uint8_t> *>(impl.get())->size())
+      << "kind " << static_cast<int>(kind);
   }
 }
 
