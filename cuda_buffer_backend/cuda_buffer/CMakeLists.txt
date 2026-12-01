@@ -22,6 +22,7 @@ add_library(${PROJECT_NAME} SHARED
   src/cuda_buffer.cpp
   src/cuda_buffer_impl.cpp
   src/cuda_buffer_ipc_manager.cpp
+  src/cuda_driver.cpp
   src/cuda_memory_pool.cpp
   src/host_endpoint_manager.cpp
 )
@@ -40,9 +41,17 @@ target_link_libraries(${PROJECT_NAME}
     ${cuda_buffer_backend_msgs_TARGETS}
   PRIVATE
     CUDA::cudart
-    CUDA::cuda_driver
+    ${CMAKE_DL_LIBS}
     rt
 )
+
+# CUDA::cuda_driver is deliberately not linked: src/cuda_driver.hpp loads it at
+# run time. Reject undefined symbols so that a direct driver call fails here
+# rather than when the library is loaded. Sanitizer builds are exempt: Clang
+# leaves the sanitizer runtime undefined in shared libraries.
+if(NOT CMAKE_CXX_FLAGS MATCHES "-fsanitize=")
+  target_link_options(${PROJECT_NAME} PRIVATE "LINKER:--no-undefined")
+endif()
 
 install(
   DIRECTORY include/
@@ -84,7 +93,6 @@ if(BUILD_TESTING)
       ${PROJECT_NAME}
       rosidl_buffer::rosidl_buffer
       CUDA::cudart
-      CUDA::cuda_driver
       rt
     )
   endif()
