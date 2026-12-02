@@ -33,6 +33,7 @@
 
 #include "cuda_buffer/cuda_error.hpp"
 #include "cuda_buffer/cuda_memory_pool.hpp"
+#include "cuda_driver.hpp"
 
 namespace cuda_buffer_backend
 {
@@ -132,11 +133,11 @@ CachedImport::~CachedImport()
     munmap(ipc_meta, sizeof(IPCMetadata));
   }
   if (va != 0) {
-    cuMemUnmap(va, size);
-    cuMemAddressFree(va, size);
+    cuda_driver::cuMemUnmap(va, size);
+    cuda_driver::cuMemAddressFree(va, size);
   }
   if (handle != 0) {
-    cuMemRelease(handle);
+    cuda_driver::cuMemRelease(handle);
   }
 }
 
@@ -154,8 +155,8 @@ CachedImport & CachedImport::operator=(CachedImport && other) noexcept
 {
   if (this != &other) {
     if (ipc_meta != nullptr) {munmap(ipc_meta, sizeof(IPCMetadata));}
-    if (va != 0) {cuMemUnmap(va, size); cuMemAddressFree(va, size);}
-    if (handle != 0) {cuMemRelease(handle);}
+    if (va != 0) {cuda_driver::cuMemUnmap(va, size); cuda_driver::cuMemAddressFree(va, size);}
+    if (handle != 0) {cuda_driver::cuMemRelease(handle);}
     handle = other.handle;
     va = other.va;
     size = other.size;
@@ -496,13 +497,13 @@ CudaVmmIPCManager::ImportResult CudaVmmIPCManager::import_block(
 
   auto cleanup_failed_import = [&]() {
       if (mapped) {
-        cuMemUnmap(va, size);
+        cuda_driver::cuMemUnmap(va, size);
       }
       if (address_reserved) {
-        cuMemAddressFree(va, size);
+        cuda_driver::cuMemAddressFree(va, size);
       }
       if (handle_imported) {
-        cuMemRelease(handle);
+        cuda_driver::cuMemRelease(handle);
       }
       if (ipc_meta) {
         ipc_meta->refcount.fetch_sub(1, std::memory_order_release);
@@ -523,7 +524,7 @@ CudaVmmIPCManager::ImportResult CudaVmmIPCManager::import_block(
     throw CudaError("Failed to receive VMM FD from socket: " + socket_path);
   }
 
-  CUresult r = cuMemImportFromShareableHandle(
+  CUresult r = cuda_driver::cuMemImportFromShareableHandle(
     &handle,
     reinterpret_cast<void *>(static_cast<intptr_t>(fd)),
     CU_MEM_HANDLE_TYPE_POSIX_FILE_DESCRIPTOR);
@@ -536,14 +537,14 @@ CudaVmmIPCManager::ImportResult CudaVmmIPCManager::import_block(
   }
   handle_imported = true;
 
-  r = cuMemAddressReserve(&va, size, 0, 0, 0);
+  r = cuda_driver::cuMemAddressReserve(&va, size, 0, 0, 0);
   if (r != CUDA_SUCCESS) {
     cleanup_failed_import();
     throw CudaError(__FILE__, __LINE__, "cuMemAddressReserve", r);
   }
   address_reserved = true;
 
-  r = cuMemMap(va, size, 0, handle, 0);
+  r = cuda_driver::cuMemMap(va, size, 0, handle, 0);
   if (r != CUDA_SUCCESS) {
     cleanup_failed_import();
     throw CudaError(__FILE__, __LINE__, "cuMemMap", r);
@@ -560,7 +561,7 @@ CudaVmmIPCManager::ImportResult CudaVmmIPCManager::import_block(
   access.location.type = CU_MEM_LOCATION_TYPE_DEVICE;
   access.location.id = device_id;
   access.flags = CU_MEM_ACCESS_FLAGS_PROT_READWRITE;
-  r = cuMemSetAccess(va, size, &access, 1);
+  r = cuda_driver::cuMemSetAccess(va, size, &access, 1);
   if (r != CUDA_SUCCESS) {
     cleanup_failed_import();
     throw CudaError(__FILE__, __LINE__, "cuMemSetAccess", r);

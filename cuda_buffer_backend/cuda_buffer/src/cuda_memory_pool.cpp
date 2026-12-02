@@ -26,6 +26,8 @@
 #include <string>
 #include <thread>
 
+#include "cuda_driver.hpp"
+
 namespace cuda_buffer_backend
 {
 
@@ -62,11 +64,11 @@ CudaMemoryPool::~CudaMemoryPool()
       close(block->exported_fd);
     }
     if (block->va != 0) {
-      cuMemUnmap(block->va, block->size);
-      cuMemAddressFree(block->va, block->size);
+      cuda_driver::cuMemUnmap(block->va, block->size);
+      cuda_driver::cuMemAddressFree(block->va, block->size);
     }
     if (block->handle != 0) {
-      cuMemRelease(block->handle);
+      cuda_driver::cuMemRelease(block->handle);
     }
   }
 }
@@ -78,19 +80,18 @@ CUresult CudaMemoryPool::create()
     return CUDA_ERROR_ALREADY_ACQUIRED;
   }
 
-  CUresult r = cuInit(0);
+  CUresult r = cuda_driver::cuInit(0);
   if (r != CUDA_SUCCESS) {
     return r;
   }
 
-  cudaError_t rt = cudaGetDevice(&device_id_);
-  if (rt != cudaSuccess) {
-    return CUDA_ERROR_INVALID_DEVICE;
-  }
+  // A CUDA runtime failure here is thrown as it is, so that the caller sees the
+  // runtime's own reason, such as a driver too old for this CUDA runtime.
+  CUDA_CHECK(cudaGetDevice(&device_id_));
 
-  rt = cudaFree(nullptr);
+  const cudaError_t rt = cudaFree(nullptr);
   if (rt != cudaSuccess && rt != cudaErrorInvalidValue) {
-    return CUDA_ERROR_NOT_INITIALIZED;
+    throw CudaError(__FILE__, __LINE__, "cudaFree(nullptr)", rt);
   }
 
   prop_ = {};
@@ -99,13 +100,16 @@ CUresult CudaMemoryPool::create()
   prop_.location.id = device_id_;
   prop_.requestedHandleTypes = CU_MEM_HANDLE_TYPE_POSIX_FILE_DESCRIPTOR;
 
-  r = cuMemGetAllocationGranularity(
+  r = cuda_driver::cuMemGetAllocationGranularity(
     &granularity_, &prop_, CU_MEM_ALLOC_GRANULARITY_MINIMUM);
   if (r != CUDA_SUCCESS || granularity_ == 0) {
     prop_.requestedHandleTypes = CU_MEM_HANDLE_TYPE_NONE;
-    r = cuMemGetAllocationGranularity(
+    r = cuda_driver::cuMemGetAllocationGranularity(
       &granularity_, &prop_, CU_MEM_ALLOC_GRANULARITY_MINIMUM);
-    if (r != CUDA_SUCCESS || granularity_ == 0) {
+    if (r != CUDA_SUCCESS) {
+      return r;
+    }
+    if (granularity_ == 0) {
       return CUDA_ERROR_NOT_SUPPORTED;
     }
     ipc_capable_ = false;
@@ -196,17 +200,17 @@ bool CudaMemoryPool::is_block_ready(VmmBlock * block) const
 bool CudaMemoryPool::probe_vmm_ipc()
 {
   CUmemGenericAllocationHandle h = 0;
-  CUresult r = cuMemCreate(&h, granularity_, &prop_, 0);
+  CUresult r = cuda_driver::cuMemCreate(&h, granularity_, &prop_, 0);
   if (r != CUDA_SUCCESS) {
     return false;
   }
   int fd = -1;
-  r = cuMemExportToShareableHandle(
+  r = cuda_driver::cuMemExportToShareableHandle(
     &fd, h, CU_MEM_HANDLE_TYPE_POSIX_FILE_DESCRIPTOR, 0);
   if (fd >= 0) {
     close(fd);
   }
-  cuMemRelease(h);
+  cuda_driver::cuMemRelease(h);
   return r == CUDA_SUCCESS;
 }
 
@@ -216,21 +220,21 @@ VmmBlock * CudaMemoryPool::create_block(size_t aligned_size)
   block->size = aligned_size;
   block->block_id = next_block_id_++;
 
-  CUresult r = cuMemCreate(&block->handle, aligned_size, &prop_, 0);
+  CUresult r = cuda_driver::cuMemCreate(&block->handle, aligned_size, &prop_, 0);
   if (r != CUDA_SUCCESS) {
     throw CudaError(__FILE__, __LINE__, "cuMemCreate", r);
   }
 
-  r = cuMemAddressReserve(&block->va, aligned_size, 0, 0, 0);
+  r = cuda_driver::cuMemAddressReserve(&block->va, aligned_size, 0, 0, 0);
   if (r != CUDA_SUCCESS) {
-    cuMemRelease(block->handle);
+    cuda_driver::cuMemRelease(block->handle);
     throw CudaError(__FILE__, __LINE__, "cuMemAddressReserve", r);
   }
 
-  r = cuMemMap(block->va, aligned_size, 0, block->handle, 0);
+  r = cuda_driver::cuMemMap(block->va, aligned_size, 0, block->handle, 0);
   if (r != CUDA_SUCCESS) {
-    cuMemAddressFree(block->va, aligned_size);
-    cuMemRelease(block->handle);
+    cuda_driver::cuMemAddressFree(block->va, aligned_size);
+    cuda_driver::cuMemRelease(block->handle);
     throw CudaError(__FILE__, __LINE__, "cuMemMap", r);
   }
 
@@ -238,17 +242,17 @@ VmmBlock * CudaMemoryPool::create_block(size_t aligned_size)
   access.location.type = CU_MEM_LOCATION_TYPE_DEVICE;
   access.location.id = device_id_;
   access.flags = CU_MEM_ACCESS_FLAGS_PROT_READWRITE;
-  r = cuMemSetAccess(block->va, aligned_size, &access, 1);
+  r = cuda_driver::cuMemSetAccess(block->va, aligned_size, &access, 1);
   if (r != CUDA_SUCCESS) {
-    cuMemUnmap(block->va, aligned_size);
-    cuMemAddressFree(block->va, aligned_size);
-    cuMemRelease(block->handle);
+    cuda_driver::cuMemUnmap(block->va, aligned_size);
+    cuda_driver::cuMemAddressFree(block->va, aligned_size);
+    cuda_driver::cuMemRelease(block->handle);
     throw CudaError(__FILE__, __LINE__, "cuMemSetAccess", r);
   }
 
   if (ipc_capable_) {
     int fd = -1;
-    r = cuMemExportToShareableHandle(
+    r = cuda_driver::cuMemExportToShareableHandle(
       &fd, block->handle, CU_MEM_HANDLE_TYPE_POSIX_FILE_DESCRIPTOR, 0);
     if (r == CUDA_SUCCESS) {
       block->exported_fd = fd;

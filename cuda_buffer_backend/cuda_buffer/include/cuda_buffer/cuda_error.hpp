@@ -23,6 +23,8 @@
 #include <stdexcept>
 #include <string>
 
+#include "cuda_buffer/visibility_control.h"
+
 namespace cuda_buffer_backend
 {
 
@@ -50,18 +52,10 @@ private:
     return oss.str();
   }
 
-  static std::string format_driver_error(
-    const char * file, int line, const char * expr, CUresult err)
-  {
-    const char * name = nullptr;
-    const char * desc = nullptr;
-    cuGetErrorName(err, &name);
-    cuGetErrorString(err, &desc);
-    return format_error(
-      file, line, expr,
-      name ? name : "UNKNOWN",
-      desc ? desc : "no description");
-  }
+  // Defined in the library, which looks the driver up at run time, so that
+  // including this header does not make the caller link libcuda.so.1.
+  CUDA_BUFFER_PUBLIC static std::string format_driver_error(
+    const char * file, int line, const char * expr, CUresult err);
 };
 
 inline bool cuda_error_is_safe(cudaError_t e)

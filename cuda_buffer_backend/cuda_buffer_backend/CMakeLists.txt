@@ -34,7 +34,6 @@ target_link_libraries(${PROJECT_NAME}
   cuda_buffer::cuda_buffer
   rcutils::rcutils
   CUDA::cudart
-  CUDA::cuda_driver
 )
 
 # The install RPATH includes the CUDA runtime library directory.
