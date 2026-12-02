@@ -58,12 +58,12 @@ fn gpu_subscriber(node: &Node, id: usize) -> (Subscription<Image>, Arc<AtomicU32
             move |message: Image| {
                 let sequence = message.header.stamp.sec as u32;
                 if sequence == 0
-                    && (message.data.is_empty() || message.data.backend_name().unwrap() != "cuda")
+                    && (message.data.is_empty() || message.data.backend_type().unwrap() != "cuda")
                 {
                     return;
                 }
                 record_sample(&count, sequence);
-                assert_eq!(message.data.backend_name().unwrap(), "cuda");
+                assert_eq!(message.data.backend_type().unwrap(), "cuda");
                 assert_eq!(
                     (message.width, message.height, message.step),
                     (WIDTH, HEIGHT, WIDTH)

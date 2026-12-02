@@ -14,7 +14,7 @@ fn raw_guards_share_device_memory_and_finalize_one_write() {
         let mut buffer = allocate_buffer(2048).unwrap();
         assert_eq!(buffer.len(), 2048);
         assert!(!buffer.is_empty());
-        assert_eq!(buffer.backend_name().unwrap(), "cuda");
+        assert_eq!(buffer.backend_type().unwrap(), "cuda");
         let written = {
             let guard = write_buffer(&mut buffer, stream).unwrap();
             assert_eq!(guard.len(), 2048);
@@ -52,7 +52,7 @@ fn buffer_and_sequence_conversions_transfer_ownership() {
 
     let reclaimed = Buffer::from(sequence);
     assert_eq!(reclaimed.len(), 512);
-    assert_eq!(reclaimed.backend_name().unwrap(), "cuda");
+    assert_eq!(reclaimed.backend_type().unwrap(), "cuda");
     assert_eq!(reclaimed.as_sequence().rosidl_buffer_ptr(), Some(raw));
     let read = read_buffer(&reclaimed, CudaStream::INTERNAL).unwrap();
     assert_eq!(read.device_ptr(), device_ptr);
@@ -66,7 +66,7 @@ fn raw_write_promotes_cpu_storage() {
         assert_eq!(output.len(), 3);
         output.device_ptr()
     };
-    assert_eq!(buffer.backend_name().unwrap(), "cuda");
+    assert_eq!(buffer.backend_type().unwrap(), "cuda");
     let input = read_buffer(&buffer, CudaStream::INTERNAL).unwrap();
     assert_eq!(input.device_ptr(), written.cast_const());
 }
@@ -99,6 +99,13 @@ mod typed {
         // The stream is destroyed. Host copies and clones must not use it.
         assert_eq!(buffer.to_vec().unwrap(), values);
         assert_eq!(buffer.try_clone().unwrap().to_vec().unwrap(), values);
+        {
+            // A refused acquisition must not leave its stream in the buffer either.
+            let stream = context.new_stream().unwrap();
+            assert!(from_output_buffer::<u8>(&mut buffer, &stream).is_err());
+        }
+        assert_eq!(buffer.to_vec().unwrap(), values);
+        assert_eq!(buffer.try_clone().unwrap().to_vec().unwrap(), values);
     }
 
     #[test]
@@ -112,7 +119,7 @@ mod typed {
                 .copy_from_host(&values)
                 .unwrap();
             let clone = source.try_clone().unwrap();
-            assert_eq!(clone.backend_name().unwrap(), "cuda");
+            assert_eq!(clone.backend_type().unwrap(), "cuda");
             assert_ne!(
                 clone.as_sequence().rosidl_buffer_ptr(),
                 source.as_sequence().rosidl_buffer_ptr()
@@ -325,7 +332,7 @@ mod typed {
                 let input = from_input_buffer::<u8>(&buffer, &stream).unwrap();
                 assert_eq!(input.to_host_vec().unwrap(), values);
                 drop(input);
-                assert_eq!(buffer.backend_name().unwrap(), "cpu");
+                assert_eq!(buffer.backend_type().unwrap(), "cpu");
                 assert_eq!(buffer.as_sequence().rosidl_buffer_ptr(), owner);
                 assert_eq!(buffer.to_vec().unwrap(), values);
                 let mut output = from_output_buffer::<u8>(&mut buffer, &stream).unwrap();
@@ -333,7 +340,7 @@ mod typed {
                 let input = from_input_buffer::<u8>(&buffer, &stream).unwrap();
                 assert_eq!(input.to_host_vec().unwrap(), [4, 3, 2, 1]);
                 drop(input);
-                assert_eq!(buffer.backend_name().unwrap(), "cuda");
+                assert_eq!(buffer.backend_type().unwrap(), "cuda");
                 assert!(from_output_buffer::<u8>(&mut buffer, &stream).is_err());
             }
             context.check_err().unwrap();

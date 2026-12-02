@@ -306,6 +306,9 @@ std::unique_ptr<void, void (*)(void *)> CudaBufferBackend::from_descriptor_with_
       CudaBuffer imported_buffer(
         reinterpret_cast<void *>(import_result.va), byte_size,
         descriptor->device_id, deleter);
+      // The publisher wrote this allocation and shares it with every
+      // subscriber, so a receiver must not acquire a write handle on it.
+      imported_buffer.mark_write_finalized();
 
       bool has_event = false;
       for (size_t i = 0; i < descriptor->ipc_event_handle.size(); ++i) {

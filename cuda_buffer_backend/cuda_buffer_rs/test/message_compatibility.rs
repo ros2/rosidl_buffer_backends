@@ -111,7 +111,7 @@ fn borrowed_rmw_sequences_retain_cuda_storage() {
             assert_eq!(raw.len(), 3);
         }
         let image = sensor_msgs::msg::buffer::Image::from_rmw_message(native);
-        assert_eq!(image.data.backend_name().unwrap(), "cuda");
+        assert_eq!(image.data.backend_type().unwrap(), "cuda");
     }
 }
 

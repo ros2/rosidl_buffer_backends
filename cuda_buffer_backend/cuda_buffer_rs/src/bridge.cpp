@@ -33,6 +33,25 @@ auto checked(NativeErrorKind & error, Function && function) -> decltype(function
   }
 }
 
+// from_output_buffer stores the stream in the buffer for later host copies and
+// clones, even when it then throws. Rust callers own the stream and may destroy
+// it once the call fails or the handle is released, so the buffer must not keep
+// it. Later operations use the backend's internal stream and still wait on the
+// write event.
+struct StoredStreamReset
+{
+  CxxBuffer & buffer;
+
+  ~StoredStreamReset()
+  {
+    auto * impl = dynamic_cast<cuda_buffer_backend::CudaBufferImpl<uint8_t> *>(
+      buffer.get_impl());
+    if (impl) {
+      impl->set_stream(nullptr);
+    }
+  }
+};
+
 }  // namespace
 
 uintptr_t internal_stream(NativeErrorKind & error)
@@ -81,17 +100,9 @@ std::unique_ptr<CxxWriteHandle> acquire_write(
   CxxBuffer & buffer, uintptr_t stream, NativeErrorKind & error)
 {
   return checked(error, [&]() {
-             auto cuda_stream = reinterpret_cast<cudaStream_t>(stream);
-             auto handle = cuda_buffer_backend::from_output_buffer(buffer, cuda_stream);
-             // from_output_buffer also stores the stream in the buffer for later host
-             // copies and clones. Rust callers own the stream and may destroy it once
-             // the handle is released, so the buffer must not keep it. Later operations
-             // use the backend's internal stream and still wait on the write event.
-             auto * impl = dynamic_cast<cuda_buffer_backend::CudaBufferImpl<uint8_t> *>(
-               buffer.get_impl());
-             if (impl) {
-               impl->set_stream(nullptr);
-             }
+             StoredStreamReset reset{buffer};
+             auto handle = cuda_buffer_backend::from_output_buffer(
+               buffer, reinterpret_cast<cudaStream_t>(stream));
              return std::make_unique<CxxWriteHandle>(std::move(handle), buffer.size());
     });
 }

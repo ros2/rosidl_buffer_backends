@@ -32,17 +32,29 @@ After cloning this repo into your workspace's `src/` directory:
 ```bash
 # Install system dependencies (CUDA toolkit, etc.).
 rosdep install --from-paths src --ignore-src -y \
-  --skip-keys "fastcdr rti-connext-dds-7.7.0 urdfdom_headers qt6-svg-dev"
+  --skip-keys "fastcdr rti-connext-dds-7.7.0 urdfdom_headers qt6-svg-dev rosidl_buffer_rs rosidl_runtime_rs rclrs"
 
-# Build the CUDA backend, the Python bindings and the Rust bindings.
-colcon build --symlink-install --packages-up-to cuda_buffer_backend cuda_buffer_py cuda_buffer_rs
+# Build the CUDA backend.
+colcon build --symlink-install --packages-up-to cuda_buffer_backend cuda_buffer_py
 source install/setup.sh
 ```
 
-The Rust backend currently requires a source build: the tested Bloom 0.14.4
-workflow rejects the `ament_cargo` build type. Installing `colcon-ros-cargo`
-does not add Bloom support. Omit `cuda_buffer_rs` from the build command if
-Rust bindings are not needed.
+### Rust bindings
+
+`cuda_buffer_rs` is optional and requires a source build: the tested Bloom
+0.14.4 workflow rejects the `ament_cargo` build type, and installing
+`colcon-ros-cargo` does not add Bloom support. rosdep has no keys for its Rust
+dependencies, so clone them into the same `src/` directory, at revisions that
+include `rosidl_buffer_rs` and the `rosidl-buffer` feature:
+
+- [rosidl_runtime_rs](https://github.com/ros2-rust/rosidl_runtime_rs)
+- [rosidl_rust](https://github.com/ros2-rust/rosidl_rust) (`rosidl_generator_rs`, `rosidl_buffer_rs`)
+- [ros2_rust](https://github.com/ros2-rust/ros2_rust) (`rclrs`)
+
+```bash
+colcon build --symlink-install --packages-up-to cuda_buffer_backend cuda_buffer_rs
+source install/setup.sh
+```
 
 ## Test
 
@@ -54,6 +66,7 @@ toolchain before running `colcon test`:
 sudo apt-get install rustfmt
 # For a rustup-managed toolchain, use: rustup component add rustfmt
 
+# Leave out cuda_buffer_rs if the Rust bindings were not built.
 colcon test --packages-select cuda_buffer cuda_buffer_py cuda_buffer_backend cuda_buffer_rs \
   --return-code-on-test-failure
 colcon test-result --verbose

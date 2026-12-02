@@ -203,6 +203,15 @@ void CudaBuffer::finalize_write_handle() const
   finalize_write_handle_locked();
 }
 
+void CudaBuffer::mark_write_finalized()
+{
+  std::lock_guard<std::mutex> lg(events_mutex_);
+  if (!handle_state_) {handle_state_ = std::make_shared<HandleState>();}
+  std::lock_guard<std::mutex> lock(handle_state_->mtx);
+  handle_state_->state = HandleState::State::Finalized;
+  handle_state_->write_stream = nullptr;
+}
+
 void CudaBuffer::finalize_write_handle_locked() const
 {
   if (handle_state_->state != HandleState::State::InUse) {return;}
