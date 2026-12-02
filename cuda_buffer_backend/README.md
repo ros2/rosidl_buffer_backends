@@ -11,9 +11,6 @@ and implementation details.
   [Building ROS 2 on Ubuntu](https://docs.ros.org/en/rolling/Installation/Alternatives/Ubuntu-Development-Setup.html)
   for the canonical setup.
 - CUDA Toolkit (>= 11.8) on the host.
-- An NVIDIA driver at run time. Its `libcuda.so.1` is loaded on first use and is
-  not a package dependency, so any driver flavor works; without it CUDA buffers
-  cannot be allocated.
 
 ## Build
 
