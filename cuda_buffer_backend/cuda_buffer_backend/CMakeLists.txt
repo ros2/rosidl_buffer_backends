@@ -131,72 +131,49 @@ if(BUILD_TESTING)
   rclcpp_components_register_nodes(cuda_image_gpu_relay_component
     "CudaImageGpuRelay")
 
-  # Exits with 77 when no CUDA device is usable; the launch tests then skip.
-  file(GENERATE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/check_cuda_available.cpp"
-    CONTENT [=[
-#include <cuda_runtime.h>
-
-int main()
-{
-  int count = 0;
-  return cudaGetDeviceCount(&count) == cudaSuccess && count > 0 ? 0 : 77;
-}
-]=])
-  add_executable(check_cuda_available "${CMAKE_CURRENT_BINARY_DIR}/check_cuda_available.cpp")
-  target_link_libraries(check_cuda_available CUDA::cudart)
-
   add_launch_test(test/test_cuda_image_inter_pubsub_fastrtps_launch.py
     TARGET test_cuda_image_inter_pubsub_fastrtps_launch
     TIMEOUT 30
-    WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}"
   )
 
   add_launch_test(test/test_cuda_image_intra_pubsub_fastrtps_launch.py
     TARGET test_cuda_image_intra_pubsub_fastrtps_launch
     TIMEOUT 30
-    WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}"
   )
 
   add_launch_test(test/test_cuda_image_mixed_pubsub_fastrtps_launch.py
     TARGET test_cuda_image_mixed_pubsub_fastrtps_launch
     TIMEOUT 30
-    WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}"
   )
 
   add_launch_test(test/test_cuda_image_multiprocess_fastrtps_launch.py
     TARGET test_cuda_image_multiprocess_fastrtps_launch
     TIMEOUT 45
-    WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}"
   )
 
   add_launch_test(test/test_cuda_image_pool_dso_fastrtps_launch.py
     TARGET test_cuda_image_pool_dso_fastrtps_launch
     TIMEOUT 45
-    WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}"
   )
 
   add_launch_test(test/test_cuda_image_cpu_fallback_fastrtps_launch.py
     TARGET test_cuda_image_cpu_fallback_fastrtps_launch
     TIMEOUT 60
-    WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}"
   )
 
   add_launch_test(test/test_cuda_image_mixed_no_duplicate_fastrtps_launch.py
     TARGET test_cuda_image_mixed_no_duplicate_fastrtps_launch
     TIMEOUT 45
-    WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}"
   )
 
   add_launch_test(test/test_cuda_image_multi_pub_fastrtps_launch.py
     TARGET test_cuda_image_multi_pub_fastrtps_launch
     TIMEOUT 45
-    WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}"
   )
 
   add_launch_test(test/test_cuda_image_gpu_pipeline_fastrtps_launch.py
     TARGET test_cuda_image_gpu_pipeline_fastrtps_launch
     TIMEOUT 45
-    WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}"
   )
 endif()
 

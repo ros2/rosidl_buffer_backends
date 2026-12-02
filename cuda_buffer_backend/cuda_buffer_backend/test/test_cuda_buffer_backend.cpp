@@ -13,7 +13,6 @@
 // limitations under the License.
 
 #include <gtest/gtest.h>
-#include <cuda_runtime.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -195,11 +194,6 @@ TEST_F(CudaBufferBackendTest, OnDiscoveringEndpointDoesNotThrow)
 // cached, so a same-host peer gets a CUDA descriptor once it registers.
 TEST_F(CudaBufferBackendTest, NoDescriptorForUnknownSubscriber)
 {
-  int count = 0;
-  if (cudaGetDeviceCount(&count) != cudaSuccess || count == 0) {
-    GTEST_SKIP() << "needs a CUDA device";
-  }
-
   rmw_topic_endpoint_info_t endpoint_info;
   std::memset(&endpoint_info, 0, sizeof(endpoint_info));
   endpoint_info.topic_type = "test_type";

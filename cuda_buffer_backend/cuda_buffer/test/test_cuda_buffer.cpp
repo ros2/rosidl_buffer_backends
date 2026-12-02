@@ -43,10 +43,6 @@ class CudaBufferTest : public ::testing::Test
 protected:
   void SetUp() override
   {
-    int count = 0;
-    if (cudaGetDeviceCount(&count) != cudaSuccess || count == 0) {
-      GTEST_SKIP() << "no CUDA device: this test needs a GPU and is not run here";
-    }
     cudaStreamCreate(&stream1_);
     cudaStreamCreate(&stream2_);
   }
