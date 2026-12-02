@@ -14,6 +14,7 @@
 # limitations under the License.
 
 import os
+import subprocess
 import time
 import unittest
 
@@ -35,6 +36,11 @@ from std_msgs.msg import Bool, UInt32
 @launch_testing.markers.keep_alive
 def generate_test_description():
     """Generate a deterministic cross-DSO CUDA pool regression test."""
+    result = subprocess.run(['./check_cuda_available'], timeout=10)
+    if result.returncode == 77:
+        raise unittest.SkipTest('no CUDA device is available')
+    result.check_returncode()
+
     test_domain_id = str(100 + os.getpid() % 100)
 
     publisher_container = ComposableNodeContainer(

@@ -13,6 +13,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import subprocess
 import time
 import unittest
 
@@ -32,6 +33,11 @@ from std_msgs.msg import Bool, UInt32
 @pytest.mark.launch_test
 @launch_testing.markers.keep_alive
 def generate_test_description():
+    result = subprocess.run(['./check_cuda_available'], timeout=10)
+    if result.returncode == 77:
+        raise unittest.SkipTest('no CUDA device is available')
+    result.check_returncode()
+
     publisher_container = ComposableNodeContainer(
         name='cuda_image_publisher_container',
         namespace='',
