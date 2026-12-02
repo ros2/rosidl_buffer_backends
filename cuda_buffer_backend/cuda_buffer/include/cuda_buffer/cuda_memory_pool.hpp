@@ -76,6 +76,8 @@ public:
   CudaMemoryPool(CudaMemoryPool &&) = delete;
   CudaMemoryPool & operator=(CudaMemoryPool &&) = delete;
 
+  /// \return the driver's error if the driver cannot be used.
+  /// \throws CudaError if the CUDA runtime rejects the device or the driver.
   CUresult create();
   VmmBlock * allocate(size_t byte_size);
   void free(VmmBlock * block);

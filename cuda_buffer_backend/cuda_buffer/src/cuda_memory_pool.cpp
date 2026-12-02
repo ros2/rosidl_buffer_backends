@@ -85,14 +85,13 @@ CUresult CudaMemoryPool::create()
     return r;
   }
 
-  cudaError_t rt = cudaGetDevice(&device_id_);
-  if (rt != cudaSuccess) {
-    return CUDA_ERROR_INVALID_DEVICE;
-  }
+  // A CUDA runtime failure here is thrown as it is, so that the caller sees the
+  // runtime's own reason, such as a driver too old for this CUDA runtime.
+  CUDA_CHECK(cudaGetDevice(&device_id_));
 
-  rt = cudaFree(nullptr);
+  const cudaError_t rt = cudaFree(nullptr);
   if (rt != cudaSuccess && rt != cudaErrorInvalidValue) {
-    return CUDA_ERROR_NOT_INITIALIZED;
+    throw CudaError(__FILE__, __LINE__, "cudaFree(nullptr)", rt);
   }
 
   prop_ = {};
@@ -107,7 +106,10 @@ CUresult CudaMemoryPool::create()
     prop_.requestedHandleTypes = CU_MEM_HANDLE_TYPE_NONE;
     r = cuda_driver::cuMemGetAllocationGranularity(
       &granularity_, &prop_, CU_MEM_ALLOC_GRANULARITY_MINIMUM);
-    if (r != CUDA_SUCCESS || granularity_ == 0) {
+    if (r != CUDA_SUCCESS) {
+      return r;
+    }
+    if (granularity_ == 0) {
       return CUDA_ERROR_NOT_SUPPORTED;
     }
     ipc_capable_ = false;
