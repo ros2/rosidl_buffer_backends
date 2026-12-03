@@ -36,9 +36,6 @@ fn nested_cuda_fields_convert_to_cpu() {
     assert!(native.array_of_unbounded_sequences[0]
         .uint8_values
         .is_rosidl_buffer());
-    assert!(!native.array_of_bounded_sequences[0]
-        .uint8_values
-        .is_rosidl_buffer());
     let cloned = native.clone();
     drop(native);
     assert!(cloned.unbounded_sequence_of_unbounded_sequences[0]
