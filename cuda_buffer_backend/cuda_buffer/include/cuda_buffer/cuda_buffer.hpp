@@ -35,11 +35,12 @@ namespace cuda_buffer_backend
 /// \brief The storage backend behind a CudaBuffer.
 /// \details Code that treats one backend specially, such as the plugin's
 /// transport, switches on CudaBuffer::storage_kind() and then static_casts to
-/// the class the enumerator names. Each new backend adds an enumerator here.
-enum class StorageKind
+/// the class the enumerator names. The values travel in CudaBufferDescriptor,
+/// so they must never be renumbered. Each new backend adds an enumerator here.
+enum class StorageKind : uint8_t
 {
   /// VmmBuffer: CUDA Virtual Memory Management.
-  Vmm,
+  Vmm = 0,
 };
 
 /// \brief Abstract CUDA storage object owned by CudaBufferImpl.

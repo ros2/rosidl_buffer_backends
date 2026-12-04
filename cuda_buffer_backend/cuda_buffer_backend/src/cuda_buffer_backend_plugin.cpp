@@ -43,6 +43,12 @@ namespace
 
 using cuda_buffer_backend_msgs::msg::CudaBufferDescriptor;
 
+// A StorageKind is sent as the descriptor's storage_kind, so each enumerator
+// has to equal its STORAGE_KIND_* constant.
+static_assert(
+  static_cast<uint8_t>(StorageKind::Vmm) == CudaBufferDescriptor::STORAGE_KIND_VMM,
+  "StorageKind::Vmm and CudaBufferDescriptor::STORAGE_KIND_VMM differ");
+
 // -- CUDA VMM transport --
 //
 // Everything that is specific to sharing a VmmBuffer between processes lives
@@ -328,6 +334,9 @@ std::shared_ptr<void> CudaBufferBackend::create_descriptor_with_endpoint(
              locality.locality == host_endpoint_manager::EndpointLocality::INTRA_PROCESS;
     };
 
+  // The subscriber has no CudaBuffer to ask, so the kind travels with the descriptor.
+  descriptor->storage_kind = static_cast<uint8_t>(storage.storage_kind());
+
   // The storage backend of the buffer decides how it is shared. A backend
   // whose storage cannot be exported falls back to the CPU path. There is no
   // default case, so -Wswitch points here when a backend is added.
@@ -363,9 +372,24 @@ std::unique_ptr<void, void (*)(void *)> CudaBufferBackend::from_descriptor_with_
             descriptor->element_type_name);
   }
 
-  if (descriptor->use_ipc && !descriptor->vmm_socket_path.empty()) {
+  if (descriptor->use_ipc) {
     try {
-      auto imported_buffer = import_vmm_buffer(*descriptor, local_device_id);
+      // The counterpart of the export switch: the descriptor names the backend
+      // that produced it. A kind this build does not know, such as one from a
+      // newer publisher, is dropped like a failed import.
+      std::unique_ptr<CudaBuffer> imported_buffer;
+      switch (descriptor->storage_kind) {
+        case CudaBufferDescriptor::STORAGE_KIND_VMM:
+          if (!descriptor->vmm_socket_path.empty()) {
+            imported_buffer = import_vmm_buffer(*descriptor, local_device_id);
+          }
+          break;
+        default:
+          break;
+      }
+      if (!imported_buffer) {
+        throw CudaError("descriptor is for a storage backend this process cannot import");
+      }
 
       auto result = std::make_unique<CudaBufferImpl<uint8_t>>(
         std::move(imported_buffer), descriptor->size);

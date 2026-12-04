@@ -21,7 +21,7 @@ flowchart LR
 
   Pub -->|"allocate_buffer + from_output_buffer"| Buffer["rosidl::Buffer&lt;uint8_t&gt;"]
   Buffer -->|"backend = 'cuda'"| Plugin[cuda_buffer_backend plugin]
-  Plugin -->|"create_descriptor"| Descriptor["CudaBufferDescriptor<br/>(pid, block_id, socket, uid, event_handle)"]
+  Plugin -->|"create_descriptor"| Descriptor["CudaBufferDescriptor<br/>(storage_kind, pid, block_id, socket, uid, event_handle)"]
   Descriptor -->|"published over RMW"| Sub
   Plugin -.->|"VMM allocations"| Pool[CudaMemoryPool]
   Plugin -.->|"FD passing via SCM_RIGHTS"| IPC[CudaVmmIPCManager]
@@ -58,10 +58,15 @@ no write after a read, finalize on publish). A storage backend supplies the
 device pointer and the stream ordering between producer and consumer.
 `CudaBuffer::allocate()` chooses the backend for new allocations. Buffers
 received from another process are constructed by the `cuda` plugin, which also
-owns how each backend's storage is exported and imported. The plugin finds a
-buffer's backend with `CudaBuffer::storage_kind()` rather than RTTI: a new
-backend adds a `StorageKind` enumerator and a `case` to the plugin's export
-`switch`.
+owns how each backend's storage is exported and imported.
+
+Both directions dispatch on the same `StorageKind`. On export the plugin asks
+the buffer, with `CudaBuffer::storage_kind()` rather than RTTI. A subscriber has
+no buffer to ask, so the publisher writes the kind into the descriptor's
+`storage_kind` field and the subscriber switches on that. A descriptor whose
+kind the subscriber does not know is dropped like a failed import. A new
+backend adds a `StorageKind` enumerator, the matching `STORAGE_KIND_*` constant
+in `CudaBufferDescriptor`, and a `case` in each of the plugin's two switches.
 
 `VmmBuffer` is the CUDA VMM backend and the only one today. The rest of this
 document describes how it is allocated, shared, and recycled.
