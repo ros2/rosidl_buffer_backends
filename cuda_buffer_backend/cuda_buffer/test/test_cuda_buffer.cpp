@@ -212,6 +212,21 @@ TEST_F(CudaBufferTest, WriteAfterFinalized_Throws)
     cuda_buffer_backend::CudaError);
 }
 
+TEST_F(CudaBufferTest, ImportedStorage_BlocksWrite)
+{
+  rosidl::Buffer<uint8_t> buffer;
+  allocate_buffer(buffer, 256);
+  auto * impl = dynamic_cast<cuda_buffer_backend::CudaBufferImpl<uint8_t> *>(
+    buffer.get_impl());
+  ASSERT_NE(impl, nullptr);
+  // What the backend plugin does to a buffer it imports from another process.
+  impl->get_cuda_buffer().mark_write_finalized();
+
+  EXPECT_THROW(
+    cuda_buffer_backend::from_output_buffer(buffer, stream1_),
+    cuda_buffer_backend::CudaError);
+}
+
 TEST_F(CudaBufferTest, ReadAfterReadEvents_BlocksWrite)
 {
   rosidl::Buffer<uint8_t> buffer;
