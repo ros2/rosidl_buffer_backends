@@ -1,4 +1,6 @@
 # libcuda.so.1 is part of the NVIDIA driver. Without this entry the package
 # depends on whichever driver package is installed on the build machine.
-# Every driver package provides libcuda.so.1.
-libcuda 1 libcuda.so.1
+# Every driver package provides libcuda.so.1 with the driver version.
+# 520.61.05 is the first driver that supports CUDA 11.8, the minimum CUDA
+# Toolkit version in the README.
+libcuda 1 libcuda.so.1 (>= 520.61.05)
