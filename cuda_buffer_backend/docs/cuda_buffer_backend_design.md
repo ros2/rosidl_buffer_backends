@@ -68,6 +68,17 @@ kind the subscriber does not know is dropped like a failed import. A new
 backend adds a `StorageKind` enumerator, the matching `STORAGE_KIND_*` constant
 in `CudaBufferDescriptor`, and a `case` in each of the plugin's two switches.
 
+The RMW sends a descriptor as the backend name (`"cuda"`) followed by the
+message, with no type hash, so two builds that disagree on its layout would
+misread each other. The plugin therefore advertises
+`CudaBufferBackend::kDescriptorVersion` as its backend metadata, and a peer that
+advertises `"cuda"` with any other value, including the empty metadata of
+builds from before the version existed, is cached as unable to import and gets
+every message over the CPU path. The check runs in the publisher, so it also
+protects an older subscriber; an older publisher does not check, and still
+sends its own layout to a newer subscriber. Any change to
+`CudaBufferDescriptor` also changes `kDescriptorVersion`.
+
 `VmmBuffer` is the CUDA VMM backend and the only one today. The rest of this
 document describes how it is allocated, shared, and recycled.
 

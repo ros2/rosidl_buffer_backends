@@ -48,6 +48,9 @@ constexpr const char * kPeerEnv = "CUDA_BUFFER_BACKEND_TEST_PEER";
 constexpr uint8_t kPeerGidByte = 0x6b;
 constexpr uint8_t kLatePeerGidByte = 0x6c;
 constexpr uint8_t kImportingPeerGidByte = 0x6d;
+constexpr uint8_t kVersionedPeerGidByte = 0x70;
+constexpr uint8_t kUnversionedPeerGidByte = 0x71;
+constexpr uint8_t kOtherVersionPeerGidByte = 0x72;
 
 // Register a subscription as a separate process on this host, tell the
 // parent, and stay registered until the parent closes done_fd. It is IPC
@@ -150,6 +153,17 @@ TEST_F(CudaBufferBackendTest, BackendTypeName)
   EXPECT_EQ(backend_->get_backend_type(), "cuda");
 }
 
+// The descriptor version travels in the endpoint's user data as
+// "buffer_backends=<name>:<metadata>,...;", so it must not contain the
+// separators of that encoding.
+TEST_F(CudaBufferBackendTest, MetadataIsTheDescriptorVersion)
+{
+  const std::string metadata = backend_->get_backend_metadata();
+  EXPECT_EQ(std::string(CudaBufferBackend::kDescriptorVersion), metadata);
+  EXPECT_FALSE(metadata.empty());
+  EXPECT_EQ(std::string::npos, metadata.find_first_of(",;="));
+}
+
 TEST_F(CudaBufferBackendTest, OnDiscoveringEndpointWithoutCudaSupport)
 {
   rmw_topic_endpoint_info_t endpoint_info;
@@ -186,7 +200,7 @@ TEST_F(CudaBufferBackendTest, OnDiscoveringEndpointDoesNotThrow)
 
   std::vector<rmw_topic_endpoint_info_t> existing_endpoints;
   std::unordered_map<std::string, std::string> supported_backends;
-  supported_backends["cuda"] = "version=1.0";
+  supported_backends["cuda"] = CudaBufferBackend::kDescriptorVersion;
 
   EXPECT_NO_THROW(
     backend_->on_discovering_endpoint(
@@ -209,7 +223,7 @@ TEST_F(CudaBufferBackendTest, NoDescriptorForUnknownSubscriber)
 
   std::vector<rmw_topic_endpoint_info_t> existing_endpoints;
   std::unordered_map<std::string, std::string> supported_backends;
-  supported_backends["cuda"] = "";
+  supported_backends["cuda"] = CudaBufferBackend::kDescriptorVersion;
   auto result = backend_->on_discovering_endpoint(
     endpoint_info, existing_endpoints, supported_backends);
   EXPECT_FALSE(result.first);
@@ -387,6 +401,67 @@ TEST_F(CudaBufferBackendTest, DescriptorNamesItsStorageKind)
   EXPECT_EQ(static_cast<int32_t>(getpid()), d.vmm_pid);
   EXPECT_FALSE(d.vmm_socket_path.empty());
   EXPECT_EQ(1024u, imported_size);
+}
+
+// Needs an IPC-capable CUDA device. Two same-host peers that can import VMM
+// differ only in the descriptor version they advertise. The one with this
+// build's version gets a descriptor; the one without a version (a build from
+// before it existed) and one with another version get the CPU path, also
+// once the RMW asks for a descriptor after discovery said no.
+TEST_F(CudaBufferBackendTest, DescriptorOnlyForPeersWithThisDescriptorVersion)
+{
+  if (!CudaBufferImpl<uint8_t>::is_pool_ipc_capable()) {
+    GTEST_SKIP() << "needs an IPC-capable CUDA device";
+  }
+
+  struct Case
+  {
+    uint8_t gid_byte;
+    const char * metadata;
+    bool expect_descriptor;
+  };
+  const Case cases[] = {
+    {kVersionedPeerGidByte, CudaBufferBackend::kDescriptorVersion, true},
+    {kUnversionedPeerGidByte, "", false},
+    {kOtherVersionPeerGidByte, "descriptor-v0", false},
+  };
+
+  for (const Case & c : cases) {
+    int ready[2];
+    int done[2];
+    pid_t pid = start_peer(c.gid_byte, false, 0, ready, done);
+    ASSERT_GE(pid, 0);
+
+    char byte = 0;
+    const bool registered = read(ready[0], &byte, 1) == 1;
+    std::pair<bool, std::vector<std::set<uint32_t>>> discovered{};
+    std::shared_ptr<void> descriptor;
+    if (registered) {
+      rmw_topic_endpoint_info_t endpoint_info;
+      std::memset(&endpoint_info, 0, sizeof(endpoint_info));
+      endpoint_info.topic_type = "test_type";
+      endpoint_info.endpoint_type = RMW_ENDPOINT_SUBSCRIPTION;
+      std::memset(endpoint_info.endpoint_gid, c.gid_byte, sizeof(endpoint_info.endpoint_gid));
+
+      std::vector<rmw_topic_endpoint_info_t> existing_endpoints;
+      std::unordered_map<std::string, std::string> supported_backends;
+      supported_backends["cuda"] = c.metadata;
+      discovered = backend_->on_discovering_endpoint(
+        endpoint_info, existing_endpoints, supported_backends);
+
+      CudaBufferImpl<uint8_t> impl(1024);
+      descriptor = backend_->create_descriptor_with_endpoint(&impl, endpoint_info);
+    }
+
+    close(ready[0]);
+    close(done[1]);
+    int status = 0;
+    waitpid(pid, &status, 0);
+
+    ASSERT_TRUE(registered);
+    EXPECT_EQ(c.expect_descriptor, discovered.first) << "metadata '" << c.metadata << "'";
+    EXPECT_EQ(c.expect_descriptor, descriptor != nullptr) << "metadata '" << c.metadata << "'";
+  }
 }
 
 namespace

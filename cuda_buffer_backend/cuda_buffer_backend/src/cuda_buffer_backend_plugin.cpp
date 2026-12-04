@@ -238,9 +238,21 @@ CudaBufferBackend::on_discovering_endpoint(
 {
   (void)existing_endpoints;
 
-  bool supports_cuda = endpoint_supported_backends.find("cuda") !=
-    endpoint_supported_backends.end();
-  if (!supports_cuda) {
+  // The RMW does not act on the result: it still asks for a descriptor for
+  // this peer on every publish. A peer that must never get one is therefore
+  // cached as unable to import, which create_descriptor_with_endpoint turns
+  // into the CPU path.
+  const auto cuda = endpoint_supported_backends.find(get_backend_type());
+  if (cuda == endpoint_supported_backends.end() || cuda->second != kDescriptorVersion) {
+    if (cuda != endpoint_supported_backends.end()) {
+      RCUTILS_LOG_WARN_NAMED("cuda_buffer_backend",
+        "Peer on topic type '%s' uses CUDA descriptor layout '%s', this process uses '%s'; "
+        "using the CPU path for it",
+        endpoint_info.topic_type ? endpoint_info.topic_type : "",
+        cuda->second.empty() ? "(unversioned)" : cuda->second.c_str(), kDescriptorVersion);
+    }
+    std::lock_guard<std::mutex> lock(ipc_cache_mutex_);
+    ipc_decision_cache_[host_endpoint_manager::GidKey(endpoint_info.endpoint_gid)] = false;
     return {false, {}};
   }
 
