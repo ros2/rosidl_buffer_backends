@@ -16,8 +16,8 @@ pub(crate) mod ffi {
     unsafe extern "C++" {
         include!("cuda_buffer_rs/src/bridge.hpp");
 
-        #[namespace = "rosidl_buffer_rs"]
-        type CxxBuffer = rosidl_buffer_rs::CxxBuffer;
+        #[namespace = "rosidl_runtime_rs"]
+        type CxxBuffer = rosidl_runtime_rs::native::CxxBuffer;
         type CxxReadHandle;
         type CxxWriteHandle;
 

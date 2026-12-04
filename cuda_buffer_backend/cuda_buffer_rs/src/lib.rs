@@ -3,7 +3,7 @@
 
 //! Scoped Rust access to native CUDA buffers.
 //!
-//! [`rosidl_buffer_rs::Buffer`] owns message storage; scoped handles order GPU
+//! [`rosidl_runtime_rs::Buffer`] owns message storage; scoped handles order GPU
 //! access through native CUDA events. The `cuda-core` feature adds typed access
 //! and retains the acquisition stream until handle cleanup. CUDA access handles
 //! are neither `Send` nor `Sync`.
@@ -13,7 +13,7 @@
 #[cfg_attr(not(feature = "cuda-core"), allow(dead_code))]
 mod bridge;
 use bridge::ffi;
-use rosidl_buffer_rs::CxxBuffer;
+use rosidl_runtime_rs::native::CxxBuffer;
 
 #[cfg(feature = "cuda-core")]
 mod cuda_core_adapter;
@@ -23,14 +23,13 @@ pub use cuda_core_adapter::{
     CudaReadHandle, CudaWriteHandle,
 };
 
-use std::borrow::Borrow;
 use std::fmt;
 use std::marker::PhantomData;
 use std::os::raw::c_void;
 use std::pin::Pin;
 use std::ptr;
 
-use rosidl_buffer_rs::{Buffer, PrimitiveSequence};
+use rosidl_runtime_rs::{Buffer, Sequence};
 
 /// A borrowed CUDA stream for the low-level buffer API.
 ///
@@ -144,7 +143,7 @@ pub unsafe fn is_cuda_backed(buffer: *const c_void) -> bool {
 /// Initialize the output through `from_output_buffer` before publishing it.
 pub fn allocate_buffer(byte_count: usize) -> Result<Buffer<u8>> {
     let buffer = native_call(|error| ffi::allocate(byte_count, error))?;
-    rosidl_buffer_rs::native::into_buffer(buffer).map_err(|error| CudaBufferError {
+    rosidl_runtime_rs::native::into_buffer(buffer).map_err(|error| CudaBufferError {
         kind: ErrorKind::Other,
         message: error.to_string(),
     })
@@ -358,12 +357,10 @@ impl CudaWriteGuard<'_> {
 }
 
 /// Acquires CUDA read access directly from an RMW-native `uint8[]` field.
-/// Accepts runtime sequences and backend primitive sequences through a shared borrow.
 pub fn read_primitive_sequence(
-    sequence: &(impl Borrow<PrimitiveSequence<u8>> + ?Sized),
+    sequence: &Sequence<u8>,
     stream: CudaStream,
 ) -> Result<CudaReadGuard<'_>> {
-    let sequence = sequence.borrow();
     let raw = sequence
         .rosidl_buffer_ptr()
         .ok_or_else(|| CudaBufferError {

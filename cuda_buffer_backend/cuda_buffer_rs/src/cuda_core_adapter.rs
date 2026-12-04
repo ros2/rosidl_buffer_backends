@@ -3,14 +3,14 @@
 
 //! Typed cuda-core access to backend-owned VMM storage.
 
-use std::borrow::{Borrow, Cow};
+use std::borrow::Cow;
 use std::fmt;
 use std::marker::PhantomData;
 use std::mem::{align_of, size_of, ManuallyDrop};
 use std::sync::Arc;
 
 use cuda_core::{CudaStream, DeviceBuffer, DeviceCopy};
-use rosidl_buffer_rs::{Buffer, PrimitiveSequence};
+use rosidl_runtime_rs::{Buffer, Sequence};
 
 use crate::{
     allocate_buffer, ffi, native_buffer, native_call, CudaBufferError, ErrorKind, ReadHandle,
@@ -170,12 +170,10 @@ unsafe fn acquire_read<'a, T: DeviceCopy>(
 }
 
 /// Borrow typed CUDA data from an RMW-native message without extracting its owner.
-/// Accepts runtime sequences and backend primitive sequences through a shared borrow.
 pub fn get_primitive_sequence_read_handle<'a, T: DeviceCopy>(
-    sequence: &'a (impl Borrow<PrimitiveSequence<u8>> + ?Sized),
+    sequence: &'a Sequence<u8>,
     stream: &Arc<CudaStream>,
 ) -> Result<CudaReadHandle<'a, T>> {
-    let sequence = sequence.borrow();
     let raw = sequence
         .rosidl_buffer_ptr()
         .ok_or_else(|| invalid("primitive sequence is not Buffer-backed"))?;

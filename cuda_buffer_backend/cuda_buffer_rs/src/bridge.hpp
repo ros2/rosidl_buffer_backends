@@ -15,7 +15,7 @@
 namespace cuda_buffer_rs
 {
 enum class NativeErrorKind : uint8_t;
-using rosidl_buffer_rs::CxxBuffer;
+using rosidl_runtime_rs::CxxBuffer;
 
 class CxxReadHandle
 {

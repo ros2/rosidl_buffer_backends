@@ -32,7 +32,7 @@ After cloning this repo into your workspace's `src/` directory:
 ```bash
 # Install system dependencies (CUDA toolkit, etc.).
 rosdep install --from-paths src --ignore-src -y \
-  --skip-keys "fastcdr rti-connext-dds-7.7.0 urdfdom_headers qt6-svg-dev rosidl_buffer_rs rosidl_runtime_rs rclrs"
+  --skip-keys "fastcdr rti-connext-dds-7.7.0 urdfdom_headers qt6-svg-dev rosidl_runtime_rs rclrs"
 
 # Build the CUDA backend.
 colcon build --symlink-install --packages-up-to cuda_buffer_backend cuda_buffer_py
@@ -45,10 +45,10 @@ source install/setup.sh
 0.14.4 workflow rejects the `ament_cargo` build type, and installing
 `colcon-ros-cargo` does not add Bloom support. rosdep has no keys for its Rust
 dependencies, so clone them into the same `src/` directory, at revisions that
-include `rosidl_buffer_rs` and the `rosidl-buffer` feature:
+include the `rosidl-buffer` feature:
 
 - [rosidl_runtime_rs](https://github.com/ros2-rust/rosidl_runtime_rs)
-- [rosidl_rust](https://github.com/ros2-rust/rosidl_rust) (`rosidl_generator_rs`, `rosidl_buffer_rs`)
+- [rosidl_rust](https://github.com/ros2-rust/rosidl_rust) (`rosidl_generator_rs`)
 - [ros2_rust](https://github.com/ros2-rust/ros2_rust) (`rclrs`)
 
 ```bash
@@ -378,14 +378,14 @@ def callback(msg):
 
 `cuda_buffer_rs` provides four APIs: `allocate_buffer`, `from_output_buffer`,
 `to_buffer`, and `from_input_buffer`. Storage belongs to
-`rosidl_buffer_rs::Buffer<u8>`; scoped handles expose borrowed
+`rosidl_runtime_rs::Buffer<u8>`; scoped handles expose borrowed
 `cuda_core::DeviceBuffer<T>` views. The native backend owns allocations and events.
 [cuda-core](https://github.com/NVlabs/cutile-rs/tree/main/cuda-core) provides Rust
 APIs for CUDA device memory, streams, and kernel launches.
 
 To use backend storage, use the generated `msg::buffer` representation, such as
 `sensor_msgs::msg::buffer::Image`. Its `data` field is a
-`rosidl_buffer_rs::Buffer<u8>`, rather than the `Vec<u8>` in the ordinary
+`rosidl_runtime_rs::Buffer<u8>`, rather than the `Vec<u8>` in the ordinary
 `sensor_msgs::msg::Image`.
 
 Enable the `rosidl-buffer` Cargo feature on `rclrs` for the examples below.
