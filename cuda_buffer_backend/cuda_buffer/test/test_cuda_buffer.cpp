@@ -28,12 +28,14 @@
 #include <cstring>
 #include <filesystem>
 #include <set>
+#include <stdexcept>
 #include <string>
 #include <thread>
 #include <vector>
 
 #include "cuda_buffer/cuda_buffer.hpp"
 #include "cuda_buffer/cuda_buffer_api.hpp"
+#include "cuda_buffer/vmm_buffer.hpp"
 #include "rosidl_buffer/buffer.hpp"
 
 extern char ** environ;
@@ -403,7 +405,7 @@ int run_shm_child(const std::string & mode)
   void * ptr = nullptr;
   if (cudaMalloc(&ptr, N) != cudaSuccess) {return 1;}
   {
-    cuda_buffer_backend::CudaBuffer buf(
+    cuda_buffer_backend::VmmBuffer buf(
       ptr, N, 0, [](uint8_t * p) {
         cudaFree(p);
         freed = true;
@@ -501,6 +503,14 @@ TEST(CudaBufferShmTest, ReadingDoesNotLeaveShmSegments)
   }
   EXPECT_TRUE(leaked.empty())
     << "reading a CUDA buffer left segments behind in /dev/shm:" << names;
+}
+
+// Needs no CUDA device: the null check comes before any storage is touched.
+TEST(CudaBufferImplTest, AdoptingNullBuffer_Throws)
+{
+  using Impl = cuda_buffer_backend::CudaBufferImpl<uint8_t>;
+  EXPECT_THROW(Impl(nullptr, 16), std::invalid_argument);
+  EXPECT_THROW(Impl(nullptr, 0), std::invalid_argument);
 }
 
 namespace

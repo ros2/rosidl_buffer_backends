@@ -26,3 +26,9 @@ uint64 ipc_uid                 # Unique ID per publish for staleness detection
 
 # CUDA IPC event for inter-process GPU synchronization
 uint8[64] ipc_event_handle     # cudaIpcEventHandle_t (64 bytes)
+
+# Which storage backend produced this descriptor
+# (cuda_buffer_backend::StorageKind). The subscriber selects the import path
+# by it. The vmm_* fields and ipc_event_handle are VMM only.
+uint8 STORAGE_KIND_VMM=0
+uint8 storage_kind

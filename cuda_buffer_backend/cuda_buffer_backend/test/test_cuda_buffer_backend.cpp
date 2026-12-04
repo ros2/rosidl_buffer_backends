@@ -13,24 +13,30 @@
 // limitations under the License.
 
 #include <gtest/gtest.h>
+#include <cuda_runtime.h>
+#include <rcutils/logging.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
+#include <cstdarg>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <memory>
 #include <set>
 #include <string>
+#include <typeinfo>
 #include <vector>
 
 #include "cuda_buffer/cuda_buffer_impl.hpp"
 #include "cuda_buffer/host_endpoint_manager.hpp"
 #include "cuda_buffer_backend/cuda_buffer_backend.hpp"
 #include "cuda_buffer_backend_msgs/msg/cuda_buffer_descriptor.hpp"
+#include "rosidl_buffer/buffer_impl_base.hpp"
 
 using cuda_buffer_backend::CudaBufferBackend;
 using cuda_buffer_backend::CudaBufferImpl;
+using cuda_buffer_backend_msgs::msg::CudaBufferDescriptor;
 using host_endpoint_manager::HostEndpointManager;
 
 namespace
@@ -41,6 +47,10 @@ namespace
 constexpr const char * kPeerEnv = "CUDA_BUFFER_BACKEND_TEST_PEER";
 constexpr uint8_t kPeerGidByte = 0x6b;
 constexpr uint8_t kLatePeerGidByte = 0x6c;
+constexpr uint8_t kImportingPeerGidByte = 0x6d;
+constexpr uint8_t kVersionedPeerGidByte = 0x70;
+constexpr uint8_t kUnversionedPeerGidByte = 0x71;
+constexpr uint8_t kOtherVersionPeerGidByte = 0x72;
 
 // Register a subscription as a separate process on this host, tell the
 // parent, and stay registered until the parent closes done_fd. It is IPC
@@ -143,6 +153,17 @@ TEST_F(CudaBufferBackendTest, BackendTypeName)
   EXPECT_EQ(backend_->get_backend_type(), "cuda");
 }
 
+// The descriptor version travels in the endpoint's user data as
+// "buffer_backends=<name>:<metadata>,...;", so it must not contain the
+// separators of that encoding.
+TEST_F(CudaBufferBackendTest, MetadataIsTheDescriptorVersion)
+{
+  const std::string metadata = backend_->get_backend_metadata();
+  EXPECT_EQ(std::string(CudaBufferBackend::kDescriptorVersion), metadata);
+  EXPECT_FALSE(metadata.empty());
+  EXPECT_EQ(std::string::npos, metadata.find_first_of(",;="));
+}
+
 TEST_F(CudaBufferBackendTest, OnDiscoveringEndpointWithoutCudaSupport)
 {
   rmw_topic_endpoint_info_t endpoint_info;
@@ -179,7 +200,7 @@ TEST_F(CudaBufferBackendTest, OnDiscoveringEndpointDoesNotThrow)
 
   std::vector<rmw_topic_endpoint_info_t> existing_endpoints;
   std::unordered_map<std::string, std::string> supported_backends;
-  supported_backends["cuda"] = "version=1.0";
+  supported_backends["cuda"] = CudaBufferBackend::kDescriptorVersion;
 
   EXPECT_NO_THROW(
     backend_->on_discovering_endpoint(
@@ -202,7 +223,7 @@ TEST_F(CudaBufferBackendTest, NoDescriptorForUnknownSubscriber)
 
   std::vector<rmw_topic_endpoint_info_t> existing_endpoints;
   std::unordered_map<std::string, std::string> supported_backends;
-  supported_backends["cuda"] = "";
+  supported_backends["cuda"] = CudaBufferBackend::kDescriptorVersion;
   auto result = backend_->on_discovering_endpoint(
     endpoint_info, existing_endpoints, supported_backends);
   EXPECT_FALSE(result.first);
@@ -326,6 +347,187 @@ TEST_F(CudaBufferBackendTest, UncachedDecisionIsCached)
   EXPECT_EQ(manager->get_uid(), after.uid);
   EXPECT_EQ(manager->get_device_id(), after.device_id);
   EXPECT_EQ(nullptr, second);
+}
+
+// Needs an IPC-capable CUDA device. A descriptor for a same-host peer that can
+// import it names the storage backend of the buffer and carries that
+// backend's fields, and the import path that storage_kind selects maps the
+// buffer back.
+TEST_F(CudaBufferBackendTest, DescriptorNamesItsStorageKind)
+{
+  if (!CudaBufferImpl<uint8_t>::is_pool_ipc_capable()) {
+    GTEST_SKIP() << "needs an IPC-capable CUDA device";
+  }
+
+  int ready[2];
+  int done[2];
+  pid_t pid = start_peer(kImportingPeerGidByte, false, 0, ready, done);
+  ASSERT_GE(pid, 0);
+
+  rmw_topic_endpoint_info_t endpoint_info;
+  std::memset(&endpoint_info, 0, sizeof(endpoint_info));
+  endpoint_info.topic_type = "test_type";
+  endpoint_info.endpoint_type = RMW_ENDPOINT_SUBSCRIPTION;
+  std::memset(
+    endpoint_info.endpoint_gid, kImportingPeerGidByte, sizeof(endpoint_info.endpoint_gid));
+
+  CudaBufferImpl<uint8_t> impl(1024);
+  std::shared_ptr<void> descriptor;
+  size_t imported_size = 0;
+
+  char c = 0;
+  const bool registered = read(ready[0], &c, 1) == 1;
+  if (registered) {
+    descriptor = backend_->create_descriptor_with_endpoint(&impl, endpoint_info);
+    if (descriptor) {
+      auto imported = backend_->from_descriptor_with_endpoint(descriptor.get(), endpoint_info);
+      if (imported) {
+        imported_size = static_cast<rosidl::BufferImplBase<uint8_t> *>(imported.get())->size();
+      }
+    }
+  }
+
+  close(ready[0]);
+  close(done[1]);
+  int status = 0;
+  waitpid(pid, &status, 0);
+
+  ASSERT_TRUE(registered);
+  ASSERT_NE(nullptr, descriptor);
+  const auto & d = *std::static_pointer_cast<CudaBufferDescriptor>(descriptor);
+  EXPECT_EQ(CudaBufferDescriptor::STORAGE_KIND_VMM, d.storage_kind);
+  EXPECT_TRUE(d.use_ipc);
+  EXPECT_EQ(1024u, d.size);
+  EXPECT_EQ(static_cast<int32_t>(getpid()), d.vmm_pid);
+  EXPECT_FALSE(d.vmm_socket_path.empty());
+  EXPECT_EQ(1024u, imported_size);
+}
+
+// Needs an IPC-capable CUDA device. Two same-host peers that can import VMM
+// differ only in the descriptor version they advertise. The one with this
+// build's version gets a descriptor; the one without a version (a build from
+// before it existed) and one with another version get the CPU path, also
+// once the RMW asks for a descriptor after discovery said no.
+TEST_F(CudaBufferBackendTest, DescriptorOnlyForPeersWithThisDescriptorVersion)
+{
+  if (!CudaBufferImpl<uint8_t>::is_pool_ipc_capable()) {
+    GTEST_SKIP() << "needs an IPC-capable CUDA device";
+  }
+
+  struct Case
+  {
+    uint8_t gid_byte;
+    const char * metadata;
+    bool expect_descriptor;
+  };
+  const Case cases[] = {
+    {kVersionedPeerGidByte, CudaBufferBackend::kDescriptorVersion, true},
+    {kUnversionedPeerGidByte, "", false},
+    {kOtherVersionPeerGidByte, "descriptor-v0", false},
+  };
+
+  for (const Case & c : cases) {
+    int ready[2];
+    int done[2];
+    pid_t pid = start_peer(c.gid_byte, false, 0, ready, done);
+    ASSERT_GE(pid, 0);
+
+    char byte = 0;
+    const bool registered = read(ready[0], &byte, 1) == 1;
+    std::pair<bool, std::vector<std::set<uint32_t>>> discovered{};
+    std::shared_ptr<void> descriptor;
+    if (registered) {
+      rmw_topic_endpoint_info_t endpoint_info;
+      std::memset(&endpoint_info, 0, sizeof(endpoint_info));
+      endpoint_info.topic_type = "test_type";
+      endpoint_info.endpoint_type = RMW_ENDPOINT_SUBSCRIPTION;
+      std::memset(endpoint_info.endpoint_gid, c.gid_byte, sizeof(endpoint_info.endpoint_gid));
+
+      std::vector<rmw_topic_endpoint_info_t> existing_endpoints;
+      std::unordered_map<std::string, std::string> supported_backends;
+      supported_backends["cuda"] = c.metadata;
+      discovered = backend_->on_discovering_endpoint(
+        endpoint_info, existing_endpoints, supported_backends);
+
+      CudaBufferImpl<uint8_t> impl(1024);
+      descriptor = backend_->create_descriptor_with_endpoint(&impl, endpoint_info);
+    }
+
+    close(ready[0]);
+    close(done[1]);
+    int status = 0;
+    waitpid(pid, &status, 0);
+
+    ASSERT_TRUE(registered);
+    EXPECT_EQ(c.expect_descriptor, discovered.first) << "metadata '" << c.metadata << "'";
+    EXPECT_EQ(c.expect_descriptor, descriptor != nullptr) << "metadata '" << c.metadata << "'";
+  }
+}
+
+namespace
+{
+std::vector<std::string> g_warnings;
+rcutils_logging_output_handler_t g_previous_handler = nullptr;
+
+void collect_warnings(
+  const rcutils_log_location_t * location, int severity, const char * name,
+  rcutils_time_point_value_t timestamp, const char * format, va_list * args)
+{
+  if (severity == RCUTILS_LOG_SEVERITY_WARN) {
+    va_list copy;
+    va_copy(copy, *args);
+    char text[512];
+    std::vsnprintf(text, sizeof(text), format, copy);
+    va_end(copy);
+    g_warnings.emplace_back(text);
+  }
+  g_previous_handler(location, severity, name, timestamp, format, args);
+}
+}  // namespace
+
+// Needs a CUDA device. The subscriber selects the import path by the
+// descriptor's storage_kind. A kind it does not know is not handed to the VMM
+// import, even with the VMM fields filled in: the descriptor is dropped like
+// a failed import, and the subscriber gets an empty buffer instead of an
+// exception out of the RMW.
+TEST_F(CudaBufferBackendTest, DescriptorOfUnknownStorageKindIsDropped)
+{
+  int device_count = 0;
+  if (cudaGetDeviceCount(&device_count) != cudaSuccess || device_count == 0) {
+    (void)cudaGetLastError();
+    GTEST_SKIP() << "needs a CUDA device";
+  }
+  rmw_topic_endpoint_info_t endpoint_info;
+  std::memset(&endpoint_info, 0, sizeof(endpoint_info));
+
+  CudaBufferDescriptor descriptor;
+  descriptor.size = 1024;
+  descriptor.element_type_name = typeid(uint8_t).name();
+  descriptor.use_ipc = true;
+  descriptor.vmm_pid = static_cast<int32_t>(getpid());
+  descriptor.vmm_block_size = 1024;
+  descriptor.vmm_socket_path = "/nonexistent/cuda_buffer_backend_test.sock";
+  descriptor.storage_kind = 0xff;
+
+  ASSERT_EQ(RCUTILS_RET_OK, rcutils_logging_initialize());
+  g_warnings.clear();
+  g_previous_handler = rcutils_logging_get_output_handler();
+  rcutils_logging_set_output_handler(collect_warnings);
+
+  std::unique_ptr<void, void (*)(void *)> impl{nullptr, [](void *) {}};
+  EXPECT_NO_THROW(impl = backend_->from_descriptor_with_endpoint(&descriptor, endpoint_info));
+
+  rcutils_logging_set_output_handler(g_previous_handler);
+
+  ASSERT_NE(nullptr, impl.get());
+  EXPECT_EQ(0u, static_cast<rosidl::BufferImplBase<uint8_t> *>(impl.get())->size());
+
+  bool refused_by_kind = false;
+  for (const std::string & warning : g_warnings) {
+    refused_by_kind = refused_by_kind ||
+      warning.find("storage backend this process cannot import") != std::string::npos;
+  }
+  EXPECT_TRUE(refused_by_kind) << "the descriptor was not refused for its storage kind";
 }
 
 int main(int argc, char ** argv)
