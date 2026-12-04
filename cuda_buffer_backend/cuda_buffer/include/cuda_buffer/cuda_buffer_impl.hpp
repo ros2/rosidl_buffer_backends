@@ -19,6 +19,7 @@
 
 #include <algorithm>
 #include <memory>
+#include <stdexcept>
 #include <string>
 #include <utility>
 
@@ -68,10 +69,15 @@ public:
   : size_(size), cuda_buffer_(CudaBuffer::allocate(size * sizeof(T))) {}
 
   /// \brief Adopt existing storage, for example a buffer imported from another process.
-  /// \details A null \p buffer yields an empty CudaBufferImpl, whatever \p size says.
+  /// \throws std::invalid_argument if \p buffer is null. Use the default
+  /// constructor for an empty CudaBufferImpl.
   explicit CudaBufferImpl(std::unique_ptr<CudaBuffer> buffer, size_t size)
-  : size_(buffer ? size : 0),
-    cuda_buffer_(buffer ? std::move(buffer) : CudaBuffer::allocate(0)) {}
+  : size_(size), cuda_buffer_(std::move(buffer))
+  {
+    if (!cuda_buffer_) {
+      throw std::invalid_argument("CudaBufferImpl: cannot adopt a null CudaBuffer");
+    }
+  }
 
   ~CudaBufferImpl() = default;
 
