@@ -18,6 +18,7 @@
 #include <sys/un.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <cerrno>
 #include <cinttypes>
 #include <cstring>
@@ -34,13 +35,17 @@ FdBroker & FdBroker::instance()
   return broker;
 }
 
+std::atomic<bool> FdBroker::constructed_{false};
+
 FdBroker::FdBroker()
 {
   start();
+  constructed_.store(true, std::memory_order_release);
 }
 
 FdBroker::~FdBroker()
 {
+  constructed_.store(false, std::memory_order_release);
   running_ = false;
   if (server_fd_ >= 0) {
     ::shutdown(server_fd_, SHUT_RDWR);
@@ -146,6 +151,9 @@ void FdBroker::handle_connection(int conn_fd)
       return;
     }
     tmp_fd = ::dup(it->second.dup_fd);
+    if (tmp_fd >= 0) {
+      it->second.fetched = true;
+    }
   }
 
   if (tmp_fd < 0) {
@@ -203,7 +211,7 @@ void FdBroker::register_buffer(uint64_t uid, int fd, uint64_t dmabuf_size)
       uid, strerror(errno));
     return;
   }
-  table_[uid] = {dup_fd, dmabuf_size};
+  table_[uid] = {dup_fd, dmabuf_size, std::chrono::steady_clock::now(), false};
   order_.push_back(uid);
   while (order_.size() > kCapacity) {
     uint64_t old = order_.front();
@@ -214,6 +222,41 @@ void FdBroker::register_buffer(uint64_t uid, int fd, uint64_t dmabuf_size)
       table_.erase(it);
     }
   }
+}
+
+void FdBroker::erase_locked(uint64_t uid)
+{
+  auto it = table_.find(uid);
+  if (it == table_.end()) {
+    return;
+  }
+  ::close(it->second.dup_fd);
+  table_.erase(it);
+  order_.erase(std::remove(order_.begin(), order_.end(), uid), order_.end());
+}
+
+bool FdBroker::try_retire(
+  uint64_t uid,
+  std::chrono::milliseconds fetched_grace,
+  std::chrono::milliseconds unfetched_grace)
+{
+  std::lock_guard<std::mutex> lock(mutex_);
+  auto it = table_.find(uid);
+  if (it == table_.end()) {
+    return true;
+  }
+  const auto grace = it->second.fetched ? fetched_grace : unfetched_grace;
+  if (std::chrono::steady_clock::now() - it->second.registered_at < grace) {
+    return false;
+  }
+  erase_locked(uid);
+  return true;
+}
+
+bool FdBroker::offers(uint64_t uid) const
+{
+  std::lock_guard<std::mutex> lock(mutex_);
+  return table_.count(uid) != 0;
 }
 
 }  // namespace qc_buffer_backend
