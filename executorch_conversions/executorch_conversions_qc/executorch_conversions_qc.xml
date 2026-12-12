@@ -1,0 +1,8 @@
+<library path="executorch_conversions_qc">
+  <class
+    name="qc"
+    type="executorch_conversions_qc::QcConversionPlugin"
+    base_class_type="executorch_conversions::ConversionPlugin">
+    <description>ExecuTorch tensor conversion for qc_buffer messages (Qualcomm rpcmem / dma-buf), registered with the ExecuTorch Qualcomm delegate for zero-copy HTP execution.</description>
+  </class>
+</library>

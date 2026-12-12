@@ -65,9 +65,11 @@ public:
   : Node("et_tensor_subscriber", options)
   {
     rclcpp::SubscriptionOptions subscription_options;
-    // Without the CUDA plugin this node cannot read a CUDA message, so it takes the host copy.
+    // Without an accelerator plugin this node cannot read an accelerator message,
+    // so it takes the host copy.
     subscription_options.acceptable_buffer_backends =
-      executorch_conversions::backend_available("cuda") ? "any" : "cpu";
+      executorch_conversions::backend_available("cuda") ||
+      executorch_conversions::backend_available("qc") ? "any" : "cpu";
     subscription_ = create_subscription<tensor_msgs::msg::ExperimentalTensor>(
       "test_et_tensor", 10,
       [this](tensor_msgs::msg::ExperimentalTensor::ConstSharedPtr received) {

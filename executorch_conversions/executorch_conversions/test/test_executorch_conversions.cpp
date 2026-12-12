@@ -16,6 +16,7 @@
 #include <gtest/gtest.h>
 
 #include <stdexcept>
+#include <string>
 
 #include "executorch_conversions/executorch_conversions.hpp"
 
@@ -38,6 +39,13 @@ TEST(ExecuTorchConversions, RejectsDeviceWithoutConversionPlugin)
   EXPECT_THROW(
     executorch_conversions::allocate_tensor_msg(
       {1}, ScalarType::Float, Device(DeviceType::CUDA)),
+    std::runtime_error);
+}
+
+TEST(ExecuTorchConversions, RejectsUnknownBackendName)
+{
+  EXPECT_THROW(
+    executorch_conversions::allocate_tensor_msg({1}, ScalarType::Float, std::string("no_such")),
     std::runtime_error);
 }
 

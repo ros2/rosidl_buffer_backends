@@ -68,6 +68,17 @@ public:
     size_t byte_count,
     Device source_device,
     void * execution_stream) = 0;
+
+  /// Whether this plugin serves its device type when a message is allocated by
+  /// device (allocate_tensor_msg with a device, to_tensor_msg). A plugin whose
+  /// memory is an alternative for a device type that another plugin already
+  /// serves (accelerator-shared host memory, for example) returns false and is
+  /// used only when its backend is named. Declared last to keep the vtable of
+  /// existing plugins.
+  virtual bool serves_device_by_default() const
+  {
+    return true;
+  }
 };
 
 }  // namespace executorch_conversions

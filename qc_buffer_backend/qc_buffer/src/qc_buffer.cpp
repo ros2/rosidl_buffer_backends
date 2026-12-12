@@ -23,6 +23,7 @@
 
 #include "qc_buffer/qc_buffer_pool.hpp"
 #include "qc_buffer/rpcmem_loader.hpp"
+#include "qc_buffer/unmap_listeners.hpp"
 
 namespace qc_buffer_backend
 {
@@ -113,6 +114,7 @@ void QcBuffer::reset() noexcept
 {
   if (ptr_ != nullptr) {
     if (origin_ == Origin::kMmap) {
+      detail::notify_unmap(ptr_);
       ::munmap(ptr_, size_);
       if (fd_ >= 0) {
         ::close(fd_);
@@ -135,6 +137,7 @@ void QcBuffer::reset() noexcept
         }
       }
       if (!pooled) {
+        detail::notify_unmap(ptr_);
         RpcMemLoader::instance().free(ptr_);
       }
     }

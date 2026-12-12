@@ -22,6 +22,7 @@
 #include <limits>
 #include <stdexcept>
 #include <utility>
+#include <vector>
 
 #include "executorch_conversions/executorch_conversions.hpp"
 
@@ -56,6 +57,14 @@ TEST(ExecuTorchConversions, AllocatePopulatesMetadata)
   EXPECT_EQ(msg->byte_offset, 0u);
   EXPECT_EQ(msg->data.size(), 24u * sizeof(float));
   EXPECT_EQ(msg->data.get_backend_type(), "cpu");
+}
+
+TEST(ExecuTorchConversions, AllocatesByBackendName)
+{
+  auto msg = executorch_conversions::allocate_tensor_msg({2, 3}, ScalarType::Float, "cpu");
+  EXPECT_EQ(msg->data.get_backend_type(), "cpu");
+  EXPECT_EQ(msg->data.size(), 6u * sizeof(float));
+  EXPECT_EQ(msg->shape, (std::vector<int64_t>{2, 3}));
 }
 
 TEST(ExecuTorchConversions, RoundTrip)
