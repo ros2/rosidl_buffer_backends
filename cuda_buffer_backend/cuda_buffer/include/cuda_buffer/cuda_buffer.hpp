@@ -95,6 +95,11 @@ public:
 
   void finalize_write_handle() const;
 
+  /// \brief Reject write acquisition on storage that was written elsewhere.
+  /// \details For buffers imported from another process: the publisher and
+  /// other subscribers share the allocation, so its contents are final.
+  void mark_write_finalized();
+
   size_t size() const {return size_;}
   int get_device_id() const {return device_id_;}
   uint8_t * get_device_ptr() {return device_ptr_.get();}
