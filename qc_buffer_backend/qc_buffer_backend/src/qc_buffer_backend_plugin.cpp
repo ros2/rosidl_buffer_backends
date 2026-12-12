@@ -18,6 +18,7 @@
 #include <sys/un.h>
 #include <unistd.h>
 
+#include <atomic>
 #include <cerrno>
 #include <cinttypes>
 #include <cstring>
@@ -28,8 +29,10 @@
 
 #include "pluginlib/class_list_macros.hpp"
 #include "qc_buffer/fd_broker.hpp"
+#include "qc_buffer/import_cache.hpp"
 #include "qc_buffer/qc_buffer.hpp"
 #include "qc_buffer/qc_buffer_impl.hpp"
+#include "qc_buffer/qc_buffer_pool.hpp"
 #include "qc_buffer/rpcmem_loader.hpp"
 #include "qc_buffer_backend_msgs/msg/qc_buffer_descriptor.hpp"
 #include "rcutils/logging_macros.h"
@@ -78,10 +81,30 @@ std::shared_ptr<void> QcBufferBackend::create_descriptor_with_endpoint(
     return nullptr;
   }
 
-  // Broker holds a dup(fd) to keep dma-buf alive until all subscribers have taken it.
-  broker.register_buffer(qc->uid(), qc->dmabuf_fd(), qc->size());
+  auto & pool = QcBufferPool::instance();
+  const bool own_block = qc->pool_instance_id() == pool.instance_id() && qc->block_id() != 0;
+  std::shared_ptr<BlockSlots> slots;
+  if (own_block && qc->slot_index() != QcBufferPool::kNoSlot) {
+    slots = pool.slots();
+  } else if (qc->pool_instance_id() != 0 && !own_block) {
+    // A pooled block imported from another publisher (e.g. a relay republishing
+    // what it received): its owner recycles it once our reference is dropped, so
+    // it cannot be offered without a copy.
+    return nullptr;
+  }
 
   auto descriptor = std::make_shared<qc_buffer_backend_msgs::msg::QcBufferDescriptor>();
+  if (slots) {
+    // Pooled block: readers import it once and reference each publication.
+    broker.register_block(qc->block_id(), qc->dmabuf_fd(), qc->size(), slots->fd());
+    pool.mark_offered(qc->slot_index());
+    descriptor->pool_instance_id = pool.instance_id();
+    descriptor->block_id = qc->block_id();
+    descriptor->slot_index = qc->slot_index();
+  } else {
+    // Broker holds a dup(fd) to keep dma-buf alive until all subscribers have taken it.
+    broker.register_buffer(qc->uid(), qc->dmabuf_fd(), qc->size());
+  }
   descriptor->size = qc_impl->size();
   descriptor->element_type_name = typeid(uint8_t).name();
   descriptor->pid = static_cast<int32_t>(getpid());
@@ -124,6 +147,43 @@ std::unique_ptr<void, void (*)(void *)> QcBufferBackend::from_descriptor_with_en
     RCUTILS_LOG_WARN_ONCE_NAMED(
       "qc_buffer_backend",
       "qc descriptor missing IPC socket path; falling back to CPU");
+    return make_empty();
+  }
+
+  if (descriptor->block_id != 0) {
+    BlockImportRequest request;
+    request.socket_path = descriptor->ipc_socket_path;
+    request.pool_instance_id = descriptor->pool_instance_id;
+    request.block_id = descriptor->block_id;
+    request.slot_index = descriptor->slot_index;
+    request.uid = descriptor->uid;
+    request.dmabuf_size = descriptor->dmabuf_size;
+    request.element_count = descriptor->size;
+    auto taken = ImportCache::instance().take(request);
+    if (taken.status == ImportCache::Status::kOk) {
+      return std::unique_ptr<void, void (*)(void *)>(
+        taken.impl.release(), [](void * p) {
+          delete static_cast<rosidl::BufferImplBase<uint8_t> *>(p);
+        });
+    }
+    if (taken.status == ImportCache::Status::kStale) {
+      // A slow subscriber can hit this for every message: log the first one and
+      // then every 100th.
+      static std::atomic<uint64_t> stale_count{0};
+      const uint64_t n = stale_count.fetch_add(1, std::memory_order_relaxed);
+      if (n % 100 == 0) {
+        RCUTILS_LOG_WARN_NAMED(
+          "qc_buffer_backend",
+          "qc publication uid %" PRIu64 " was recycled by its publisher before it was "
+          "taken (subscriber too slow); dropping its payload (%" PRIu64 " so far)",
+          descriptor->uid, n + 1);
+      }
+    } else {
+      RCUTILS_LOG_WARN_NAMED(
+        "qc_buffer_backend",
+        "could not import qc block %" PRIu64 " from %s; dropping its payload",
+        descriptor->block_id, descriptor->ipc_socket_path.c_str());
+    }
     return make_empty();
   }
 

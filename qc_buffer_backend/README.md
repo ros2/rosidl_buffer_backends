@@ -14,7 +14,9 @@ qc_buffer_backend/
 │   ├── include/qc_buffer/
 │   │   ├── rpcmem_loader.hpp           dlopen(libcdsprpc.so) + rpcmem_* symbols
 │   │   ├── qc_buffer.hpp               RAII holder for one ION/dma-buf allocation
-│   │   ├── qc_buffer_pool.hpp          process-wide pool that reuses idle allocations
+│   │   ├── qc_buffer_pool.hpp          process-wide pool that reuses released allocations
+│   │   ├── block_slots.hpp             shared per-block state of the release protocol
+│   │   ├── import_cache.hpp            subscriber-side cache of imported blocks
 │   │   ├── qc_buffer_impl.hpp          rosidl::BufferImplBase<uint8_t> implementation
 │   │   ├── qc_buffer_api.hpp           user API: allocate_buffer / get_data_ptr / get_dmabuf_fd
 │   │   ├── fd_broker.hpp               per-publisher fd broker (SCM_RIGHTS delivery)
@@ -75,29 +77,65 @@ if (msg->data.get_backend_type() == "qc") {
 
 The backend is loaded by `pluginlib` at runtime; the subscriber only needs `acceptable_buffer_backends = "any"` (or `"qc"`) to receive qc-backed messages.
 
-## Buffer pool
+## Buffer pool and release protocol
 
 Publishers usually allocate a new payload for every message. Allocating fresh
 rpcmem memory each time costs an `rpcmem_alloc` / `rpcmem_free` pair plus a page
-fault on every page of the payload, so `allocate_buffer()` hands out idle
-allocations of the same size from a process-wide pool (`QcBufferPool`) instead.
+fault on every page of the payload, so `allocate_buffer()` hands out released
+allocations ("blocks") of the same size from a process-wide pool
+(`QcBufferPool`) instead.
 
-A pooled allocation is only handed out again when nothing can still read it:
+Readers and the publisher agree on when a block can be rewritten through a small
+table in shared memory (`BlockSlots`, an anonymous memfd, so nothing is left in
+`/dev/shm`):
 
-1. the `FdBroker` no longer offers its previous publication to subscribers, and
-2. the kernel reference count of its dma-buf (`/proc/self/fdinfo`) is back to
-   its value right after allocation, i.e. no subscriber, in any process, still
-   holds an fd or a mapping of it, and no accelerator still has it mapped.
+- A subscriber imports each block once (`ImportCache`): the first message backed
+  by a block costs a broker round trip and an `mmap`; later messages backed by
+  the same block reuse the mapping, so the dma-buf fd and the data pointer stay
+  the same.
+- Every received buffer holds a reference on its publication and drops it when
+  the message is destroyed. The publisher rewrites a block only when no reference
+  is left. A subscriber takes its reference *before* checking that the block
+  still holds the publication it received, so it can never read a newer one: a
+  publication whose block was already recycled is dropped (the message arrives
+  with an empty payload and a warning is logged).
+- A publication that was offered to subscribers stays available for 100 ms after
+  a subscriber took it (so other subscribers can still take it), and for 1 s if
+  nobody did.
+- If a subscriber dies while holding a reference, the publisher recovers the
+  block once no other process has the dma-buf open.
 
-The broker keeps offering a publication for 100 ms after registration once a
-subscriber has imported it (so other subscribers can still import it), and for
-1 s if no subscriber has imported it yet. When no pooled allocation is idle, a
-new one is allocated as before, so the pool never changes what subscribers see.
+When no released block is reusable a new one is allocated, so the pool never
+changes what subscribers see. The pool keeps at most `QC_BUFFER_POOL_MAX_BYTES`
+bytes of released blocks (default 268435456, i.e. 256 MiB); blocks that are not
+reused for 10 s are freed. Set `QC_BUFFER_POOL_MAX_BYTES=0` to disable pooling.
 
-The pool keeps at most `QC_BUFFER_POOL_MAX_BYTES` bytes of idle allocations
-(default 268435456, i.e. 256 MiB). Allocations that are not reused for 10 s are
-freed. Set `QC_BUFFER_POOL_MAX_BYTES=0` to disable pooling. Kernels that do not
-report dma-buf reference counts disable pooling automatically.
+### Caching accelerator registrations
+
+Because a block keeps its fd and mapping across messages, accelerator
+registrations can be cached per block instead of being redone for every message:
+
+```cpp
+// in the subscriber callback
+if (auto id = qc_buffer_backend::get_block_identity(msg->data)) {
+  auto key = std::make_pair(id->pool_instance_id, id->block_id);
+  auto it = registrations.find(key);
+  if (it == registrations.end()) {
+    it = registrations.emplace(key, register_with_htp(
+      qc_buffer_backend::get_dmabuf_fd(msg->data))).first;  // e.g. QnnMem_register
+  }
+  run_on_htp(it->second);  // keep `msg` alive until the HTP is done with it
+}
+```
+
+Keep the message alive while the accelerator uses its memory: the publisher may
+rewrite the block once every message referencing it has been destroyed.
+
+### Relaying received buffers
+
+A received buffer backed by another process's pooled block is not offered again
+zero-copy: its publisher may recycle the block as soon as the relay drops its
+reference. Republishing it falls back to CPU serialization.
 
 ## Build
 

@@ -48,9 +48,12 @@ public:
     }
   }
 
-  /// Adopt an existing QcBuffer (same physical memory, zero-copy).
-  QcBufferImpl(std::shared_ptr<QcBuffer> buffer, size_t size)
-  : size_(size), qc_buffer_(std::move(buffer)) {}
+  /// Adopt an existing QcBuffer (same physical memory, zero-copy). \p lease, if
+  /// set, is held for the lifetime of this impl: readers use it to keep their
+  /// reference on a pooled publication until the buffer is destroyed.
+  QcBufferImpl(
+    std::shared_ptr<QcBuffer> buffer, size_t size, std::shared_ptr<void> lease = nullptr)
+  : size_(size), qc_buffer_(std::move(buffer)), lease_(std::move(lease)) {}
 
   /// Cross-process subscriber path: mmap a dma-buf fd received via SCM_RIGHTS
   /// into this process's address space.
@@ -110,6 +113,7 @@ public:
 private:
   size_t size_;
   std::shared_ptr<QcBuffer> qc_buffer_;
+  std::shared_ptr<void> lease_;
 };
 
 }  // namespace qc_buffer_backend

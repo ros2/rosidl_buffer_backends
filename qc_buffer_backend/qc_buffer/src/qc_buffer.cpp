@@ -18,6 +18,7 @@
 #include <unistd.h>
 
 #include <atomic>
+#include <cstdint>
 #include <utility>
 
 #include "qc_buffer/qc_buffer_pool.hpp"
@@ -43,12 +44,17 @@ QcBuffer::QcBuffer(size_t byte_size)
     return;
   }
 
-  const QcBufferPool::Block block = QcBufferPool::instance().acquire(byte_size);
+  const uint64_t uid = next_uid();
+  auto & pool = QcBufferPool::instance();
+  const QcBufferPool::Block block = pool.acquire(byte_size, uid);
   ptr_ = block.ptr;
   fd_ = block.fd;
   size_ = block.size;
   baseline_refcount_ = block.baseline_refcount;
-  uid_ = next_uid();
+  uid_ = uid;
+  pool_instance_id_ = pool.instance_id();
+  block_id_ = block.block_id;
+  slot_index_ = block.slot_index;
   origin_ = Origin::kRpcmem;
 }
 
@@ -64,13 +70,18 @@ QcBuffer::~QcBuffer()
 
 QcBuffer::QcBuffer(QcBuffer && other) noexcept
 : ptr_(other.ptr_), fd_(other.fd_), size_(other.size_),
-  uid_(other.uid_), baseline_refcount_(other.baseline_refcount_), origin_(other.origin_)
+  uid_(other.uid_), baseline_refcount_(other.baseline_refcount_),
+  pool_instance_id_(other.pool_instance_id_), block_id_(other.block_id_),
+  slot_index_(other.slot_index_), origin_(other.origin_)
 {
   other.ptr_ = nullptr;
   other.fd_ = -1;
   other.size_ = 0;
   other.uid_ = 0;
   other.baseline_refcount_ = -1;
+  other.pool_instance_id_ = 0;
+  other.block_id_ = 0;
+  other.slot_index_ = UINT32_MAX;
 }
 
 QcBuffer & QcBuffer::operator=(QcBuffer && other) noexcept
@@ -82,12 +93,18 @@ QcBuffer & QcBuffer::operator=(QcBuffer && other) noexcept
     size_ = other.size_;
     uid_ = other.uid_;
     baseline_refcount_ = other.baseline_refcount_;
+    pool_instance_id_ = other.pool_instance_id_;
+    block_id_ = other.block_id_;
+    slot_index_ = other.slot_index_;
     origin_ = other.origin_;
     other.ptr_ = nullptr;
     other.fd_ = -1;
     other.size_ = 0;
     other.uid_ = 0;
     other.baseline_refcount_ = -1;
+    other.pool_instance_id_ = 0;
+    other.block_id_ = 0;
+    other.slot_index_ = UINT32_MAX;
   }
   return *this;
 }
@@ -108,6 +125,8 @@ void QcBuffer::reset() noexcept
         block.fd = fd_;
         block.size = size_;
         block.baseline_refcount = baseline_refcount_;
+        block.block_id = block_id_;
+        block.slot_index = slot_index_;
         try {
           QcBufferPool::instance().release(block, uid_);
           pooled = true;
@@ -125,6 +144,9 @@ void QcBuffer::reset() noexcept
   size_ = 0;
   uid_ = 0;
   baseline_refcount_ = -1;
+  pool_instance_id_ = 0;
+  block_id_ = 0;
+  slot_index_ = UINT32_MAX;
 }
 
 }  // namespace qc_buffer_backend

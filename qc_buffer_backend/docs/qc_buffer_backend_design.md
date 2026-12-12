@@ -149,11 +149,19 @@ RAII owner of a single ION / dma-buf allocation. Non-copyable. Two origin varian
 
 A process-level singleton Unix socket server in the publisher process. `register_buffer()` calls `dup(fd)` on each newly published buffer's dma-buf fd, keeping the kernel dma-buf object alive after `QcBuffer` destructs. Any subscriber (same or different process on the same device) connects, sends the uid, and receives a fd copy via `sendmsg + SCM_RIGHTS`; the broker then closes its own dup. A rolling FIFO window (64 slots) bounds memory retention. The destructor spins on `active_connections_` to ensure all detached connection threads finish before tearing down internal state.
 
-`try_retire(uid, ...)` stops offering a uid once it has been offered long enough: 100 ms after registration if a subscriber has already fetched it, 1 s otherwise (`QcBufferPool` defaults). `constructed()` lets the pool consult the broker without creating it.
+Pooled blocks are offered with `register_block(block_id, fd, size, slots_fd)` (one dup per block for its lifetime) and imported with a request that starts with `kBlockRequestMagic`; the reply carries two fds (block and slot table). Legacy per-publication entries keep the uid FIFO described above. `try_retire(uid, ...)` stops offering a uid once it has been offered long enough: 100 ms after registration if a subscriber has already fetched it, 1 s otherwise (`QcBufferPool` defaults). `constructed()` lets the pool consult the broker without creating it.
 
 #### `QcBufferPool` — `qc_buffer` package
 
-Process-wide pool of publisher allocations. `acquire(size)` returns an idle allocation of exactly `size` bytes or a new one; `release(block, uid)` keeps it for reuse (bounded by `QC_BUFFER_POOL_MAX_BYTES`, default 256 MiB, 0 disables) or frees it. An allocation is idle when the broker has retired its last uid **and** the dma-buf file reference count read from `/proc/self/fdinfo` equals the count recorded right after allocation. Every fd, `mmap`, in-flight `SCM_RIGHTS` message and driver mapping (for example an HTP registration) holds a reference, in any process, so a non-idle allocation is never rewritten. The broker dups the fd under its lock before sending it, so an import that races with retirement is either counted or answered with a miss. Freeing an allocation that is still referenced is safe: the kernel keeps the memory alive for the remaining holders.
+Process-wide pool of publisher allocations ("blocks"). `acquire(size, uid)` returns a reusable released block of exactly `size` bytes or a new one; `release(block, uid)` keeps it for reuse (bounded by `QC_BUFFER_POOL_MAX_BYTES`, default 256 MiB, 0 disables) or frees it. Each block gets a pool-unique `block_id` (never reused) and, normally, an entry in the shared `BlockSlots` table; the pool itself has a random `instance_id`. A block with a slot is reusable when its current publication has been offered long enough (100 ms once a reader took it, 1 s otherwise; not at all if it was never offered) and the owner can claim its slot (no reader reference). If references remain but no other process has the dma-buf open (`/proc/self/fdinfo` count back to the owner's own references), their holders died and the block is recovered. A block without a slot (table full or memfd unavailable) falls back to the conservative rule: its broker entry is retired and the kernel refcount is back to its baseline.
+
+#### `BlockSlots` — `qc_buffer` package
+
+Table of `BlockSlot` entries in an anonymous memfd owned by the publisher process; readers receive its fd from the broker with their first import. Each slot holds `refcount`, `block_id`, `uid`, `published_ns`, `imported` and `offered` as lock-free atomics. Readers increment `refcount` only while it is non-negative and **then** check `block_id` and `uid`, undoing the increment if they no longer match (stale publication). The owner recycles a block by moving `refcount` from 0 to `kClaimed` (-1), storing the new publication and releasing the claim. Because a reader holds its reference before it checks, the owner cannot recycle the block between the check and the read (the race reported for `cuda_buffer` in #40).
+
+#### `ImportCache` — `qc_buffer` package
+
+Reader-side cache keyed by `(pool_instance_id, block_id)`. A miss sends a block request to the publisher's `FdBroker` and receives the block's dma-buf fd and the slot-table fd in one `SCM_RIGHTS` message, maps both, and keeps them; a hit reuses the mapping. `take()` then acquires a reference on the requested publication and returns a `QcBufferImpl` holding a lease that drops the reference when the buffer is destroyed. Mappings that no delivered buffer uses are evicted beyond 64 entries (least recently used first).
 
 #### `RpcMemLoader` — `qc_buffer` package
 
@@ -161,7 +169,7 @@ A process-level singleton that `dlopen`s `libcdsprpc.so` and resolves `rpcmem_al
 
 #### `QcBufferDescriptor` — `qc_buffer_backend_msgs` package
 
-The lightweight descriptor transmitted from publisher to subscriber over DDS. Key fields: `uid` for broker lookup, `ipc_socket_path` for the broker Unix socket, `dmabuf_size` for the `mmap()` call, and `use_ipc` to signal whether the FdBroker path is active. The `pid`, `vaddr`, and `dmabuf_fd` fields carry debug information about the publisher-side allocation.
+The lightweight descriptor transmitted from publisher to subscriber over DDS. For pooled blocks, `pool_instance_id`, `block_id` and `slot_index` select the block protocol (`block_id == 0` selects the legacy per-publication path). Key fields: `uid` for broker lookup and staleness detection, `ipc_socket_path` for the broker Unix socket, `dmabuf_size` for the `mmap()` call, and `use_ipc` to signal whether the FdBroker path is active. The `pid`, `vaddr`, and `dmabuf_fd` fields carry debug information about the publisher-side allocation.
 
 ## High-level architecture
 
@@ -238,6 +246,34 @@ flowchart TB
 
 A **type or contract violation** (e.g. a non-`uint8_t` element type name, or an explicit qc allocation that fails) is treated as an error — allocation throws `QcError`, while `from_descriptor` logs and drops. An **environmental limitation** (no rpcmem, cross-device, broker miss) is a normal expected downgrade and only logs at WARN (once where appropriate).
 
+## Pooled block protocol
+
+```mermaid
+sequenceDiagram
+  autonumber
+  participant Pub as Publisher (QcBufferPool)
+  participant Slots as BlockSlots (shared memfd)
+  participant Broker as FdBroker
+  participant Sub as Subscriber (ImportCache)
+
+  Pub->>Slots: acquire: claim slot (refcount 0 to -1), store uid, release claim (refcount 0)
+  Pub->>Broker: register_block(block_id, fd, slots fd), mark slot offered
+  Pub-->>Sub: descriptor (instance, block_id, slot_index, uid)
+  alt block not cached
+    Sub->>Broker: block request (block_id)
+    Broker-->>Sub: SCM_RIGHTS(block fd, slots fd)
+    Sub->>Sub: mmap block and slots, cache them
+  end
+  Sub->>Slots: refcount += 1 (only if not claimed), then check block_id and uid
+  alt publication still in the block
+    Sub->>Sub: deliver buffer holding the reference
+    Sub->>Slots: refcount -= 1 when the message is destroyed
+  else block recycled meanwhile
+    Sub->>Slots: refcount -= 1, deliver empty payload (stale)
+  end
+  Pub->>Slots: reuse once the grace period passed and the claim succeeds
+```
+
 ## Buffer lifetime
 
 ```mermaid
@@ -246,7 +282,7 @@ flowchart TD
   B --> C["create_descriptor: FdBroker stores dup(fd)"]
   C --> D["descriptor published over DDS"]
   B --> E["QcBuffer destructs: block returned to QcBufferPool"]
-  E --> F["block reused only after broker retired its uid and dma-buf refcount is back to baseline"]
+  E --> F["block reused once no reader references it (slot refcount 0) and its grace period passed"]
 
   D --> G["subscriber connects to broker, requests uid"]
   G --> H{"uid still in broker window?"}
@@ -259,4 +295,4 @@ flowchart TD
   M --> N["dma-buf refcount 0 when all subscribers done — memory freed"]
 ```
 
-The `FdBroker` retention window (64 slots, FIFO eviction) bounds how long a buffer's fd is kept available for subscribers. When the publisher wants to reuse the allocation, `QcBufferPool` retires the uid earlier (100 ms after registration once fetched, 1 s if never fetched). At 30 Hz a window of 64 covers over 2 seconds. A subscriber that arrives after eviction sees a miss and falls back to CPU.
+The `FdBroker` retention window (64 slots, FIFO eviction) bounds how long a buffer's fd is kept available for subscribers. Pooled blocks follow the block protocol above instead: their broker entry lives as long as the block, and readers reference each publication explicitly. At 30 Hz a window of 64 covers over 2 seconds. A subscriber that arrives after eviction sees a miss and falls back to CPU.

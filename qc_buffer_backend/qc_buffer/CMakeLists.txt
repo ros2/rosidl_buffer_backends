@@ -19,6 +19,8 @@ add_library(${PROJECT_NAME} SHARED
   src/rpcmem_loader.cpp
   src/qc_buffer.cpp
   src/qc_buffer_pool.cpp
+  src/block_slots.cpp
+  src/import_cache.cpp
   src/fd_broker.cpp
 )
 
@@ -77,6 +79,16 @@ if(BUILD_TESTING)
   if(TARGET test_qc_buffer_pool)
     target_link_libraries(test_qc_buffer_pool
       ${PROJECT_NAME}
+    )
+  endif()
+
+  ament_add_gtest(test_qc_buffer_release
+    test/test_qc_buffer_release.cpp
+  )
+  if(TARGET test_qc_buffer_release)
+    target_link_libraries(test_qc_buffer_release
+      ${PROJECT_NAME}
+      rosidl_buffer::rosidl_buffer
     )
   endif()
 endif()

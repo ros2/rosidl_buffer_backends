@@ -50,6 +50,22 @@ public:
   /// Safe to call multiple times with the same uid (idempotent).
   void register_buffer(uint64_t uid, int fd, uint64_t dmabuf_size);
 
+  /// First 8 bytes of a block import request ([magic][uint64 block_id]); a
+  /// legacy request is a single uint64 publication uid.
+  static constexpr uint64_t kBlockRequestMagic = 0x51434232'424c4b31ULL;  // "QCB2BLK1"
+  static constexpr uint8_t kStatusOk = 0x01;
+  static constexpr uint8_t kStatusMiss = 0x02;
+
+  /// Offer pooled block \p block_id (dma-buf \p fd) for import, together with
+  /// the shared slot table \p slots_fd. Dups both; idempotent per block.
+  void register_block(uint64_t block_id, int fd, uint64_t dmabuf_size, int slots_fd);
+
+  /// Stop offering \p block_id (the block is being freed).
+  void unregister_block(uint64_t block_id);
+
+  /// True if \p block_id is offered (the broker then holds one dup of its fd).
+  bool holds_block(uint64_t block_id) const;
+
   /// Stop offering \p uid to subscribers once it has been offered long enough.
   ///
   /// An entry that was fetched by at least one subscriber is kept for
@@ -99,14 +115,17 @@ private:
   /// Close and forget \p uid. Caller holds mutex_.
   void erase_locked(uint64_t uid);
 
+  /// Answer a block import request on \p conn_fd.
+  void handle_block_request(int conn_fd);
+
   /// Shared FIFO window across all publishers in this process.
   static constexpr size_t kCapacity = 64;
-  static constexpr uint8_t kStatusOk = 0x01;
-  static constexpr uint8_t kStatusMiss = 0x02;
 
   mutable std::mutex mutex_;
   std::unordered_map<uint64_t, Entry> table_;
   std::deque<uint64_t> order_;
+  std::unordered_map<uint64_t, int> blocks_;  // block_id -> dup of its dma-buf fd
+  int slots_fd_{-1};                           // dup of the shared slot table
 
   int server_fd_{-1};
   std::string socket_path_;

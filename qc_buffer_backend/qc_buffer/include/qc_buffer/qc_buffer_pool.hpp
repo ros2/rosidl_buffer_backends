@@ -20,8 +20,11 @@
 #include <cstddef>
 #include <cstdint>
 #include <list>
+#include <memory>
 #include <mutex>
+#include <vector>
 
+#include "qc_buffer/block_slots.hpp"
 #include "qc_buffer/visibility_control.h"
 
 namespace qc_buffer_backend
@@ -34,24 +37,33 @@ namespace qc_buffer_backend
 /// keeps released blocks and hands them out again for allocations of the same
 /// size.
 ///
-/// A block is only reused when nobody else can still read it:
-///   1. its last publication is no longer offered by the FdBroker (so no
-///      subscriber can import it from now on), and
-///   2. the kernel reference count of the dma-buf is back to the value it had
-///      right after allocation (no other fd, mapping, in-flight SCM_RIGHTS
-///      message or accelerator mapping refers to it, in any process).
-/// When no released block satisfies both conditions a fresh block is allocated,
-/// so the pool never changes what a subscriber observes.
+/// Each block normally owns a BlockSlot in a shared table (see BlockSlots):
+/// readers in any process take a reference on the publication they received and
+/// drop it when the message is destroyed, and import the block once into a cache
+/// (fd and mapping stay valid across publications). Such a block is reused when
+///   1. its current publication, if it was offered to readers at all, has been
+///      offered long enough (100 ms after a reader took it, 1 s if nobody did), and
+///   2. no reader holds a reference to it (refcount 0), or every reference
+///      belongs to a process that no longer has the dma-buf open (it died).
+/// A reader that receives a publication after its block was recycled detects it
+/// and drops the message instead of reading the new contents.
 ///
-/// Releasing a block that is still referenced elsewhere is always safe: it is
-/// either kept until it becomes idle or freed with rpcmem_free, in which case
-/// the kernel keeps the memory alive for the remaining holders.
+/// If the slot table is full or shared memory is unavailable, a block has no
+/// slot and is reused only when its last publication is no longer offered by the
+/// FdBroker and the kernel reference count of the dma-buf is back to the value it
+/// had right after allocation.
 ///
-/// The pool is bounded by QC_BUFFER_POOL_MAX_BYTES (bytes of released blocks it
-/// may keep, default 256 MiB). Setting it to 0 disables pooling.
+/// When no released block is reusable a fresh one is allocated, so the pool never
+/// changes what a subscriber observes. Freeing a block that is still referenced
+/// elsewhere is safe: the kernel keeps the memory alive for the remaining holders.
+///
+/// QC_BUFFER_POOL_MAX_BYTES bounds the idle memory kept (default 256 MiB, 0
+/// disables pooling).
 class QC_BUFFER_PUBLIC QcBufferPool
 {
 public:
+  static constexpr uint32_t kNoSlot = UINT32_MAX;
+
   struct Block
   {
     uint8_t * ptr{nullptr};
@@ -59,16 +71,20 @@ public:
     size_t size{0};
     /// dma-buf file reference count right after allocation (owner references only).
     int baseline_refcount{-1};
+    /// Pool-unique block id (never reused within this pool instance).
+    uint64_t block_id{0};
+    /// Index of the block's BlockSlot, or kNoSlot.
+    uint32_t slot_index{kNoSlot};
     /// uid of the last QcBuffer that used this block (0 if never published).
     uint64_t last_uid{0};
     std::chrono::steady_clock::time_point released_at{};
   };
 
   static constexpr size_t kDefaultMaxBytes = 256u * 1024u * 1024u;
-  /// A block whose last publication was fetched by a subscriber stays offered by
-  /// the broker for at least this long, so other subscribers can still import it.
+  /// A publication that a reader took stays reusable-proof for at least this long,
+  /// so other readers can still take it.
   static constexpr std::chrono::milliseconds kDefaultFetchedGrace{100};
-  /// A block whose last publication was never fetched stays offered this long.
+  /// A publication that no reader took yet is kept this long.
   static constexpr std::chrono::milliseconds kDefaultUnfetchedGrace{1000};
   /// Released blocks that have not been reused for this long are freed.
   static constexpr std::chrono::seconds kIdleTrim{10};
@@ -79,30 +95,45 @@ public:
   /// exit). Buffers released at that point are freed directly.
   static bool alive() {return alive_.load(std::memory_order_acquire);}
 
-  /// Return an idle block of exactly \p byte_size bytes, or allocate a new one.
+  /// Return a block of exactly \p byte_size bytes holding publication \p uid:
+  /// a reusable released block or a new one.
   /// Throws QcError if rpcmem is unavailable or the allocation fails.
-  Block acquire(size_t byte_size);
+  Block acquire(size_t byte_size, uint64_t uid);
 
-  /// Give a block back. \p last_uid is the uid it was published under (0 if it
-  /// never was). The block is kept for reuse or freed.
+  /// Give a block back. \p last_uid is the uid it was published under. The block
+  /// is kept for reuse or freed.
   void release(Block block, uint64_t last_uid);
 
   /// Free every pooled block.
   void clear();
 
+  /// Random id of this pool instance; with a block id it names a block uniquely.
+  uint64_t instance_id() const {return instance_id_;}
+  /// Shared slot table, or nullptr if unavailable.
+  std::shared_ptr<BlockSlots> slots() const;
+  /// Record that the publication stored in slot \p slot_index is offered to
+  /// readers; its grace period starts now.
+  void mark_offered(uint32_t slot_index);
+
   /// Maximum bytes of released blocks kept for reuse (0 disables pooling).
   void set_max_bytes(size_t max_bytes);
   size_t max_bytes() const;
 
-  /// Broker retention for blocks whose last publication was / was not fetched.
+  /// Offer duration for publications that were / were not taken by a reader.
   void set_retire_grace(
     std::chrono::milliseconds fetched_grace,
     std::chrono::milliseconds unfetched_grace);
+
+  /// Give new blocks a slot (default). Disabling it is meant for tests of the
+  /// slot-less path.
+  void set_use_slots(bool use_slots);
 
   /// Bytes currently held in released blocks.
   size_t pooled_bytes() const;
   /// Number of acquire() calls served from the pool.
   uint64_t reuse_count() const;
+  /// Number of blocks recovered from readers that died while holding a reference.
+  uint64_t reclaimed_count() const;
 
   /// Kernel file reference count of a dma-buf fd (from /proc/self/fdinfo),
   /// or -1 if the kernel does not report it.
@@ -117,9 +148,15 @@ private:
   QcBufferPool();
 
   static Block allocate_fresh(size_t byte_size);
-  static void free_block(const Block & block);
-  bool reusable(const Block & block) const;
-  void trim_idle(std::chrono::steady_clock::time_point now);
+  /// fork() child handler: the child must not share the parent's slot table or
+  /// block ids, so it starts over with a new pool instance.
+  static void reset_in_forked_child();
+  void free_block_locked(const Block & block);
+  bool claim_locked(const Block & block);
+  bool claim_slotless(const Block & block) const;
+  bool nobody_else_maps(const Block & block) const;
+  uint32_t take_slot_locked();
+  void trim_idle_locked(std::chrono::steady_clock::time_point now);
 
   mutable std::mutex mutex_;
   std::list<Block> free_;  // oldest release first
@@ -128,6 +165,14 @@ private:
   std::chrono::milliseconds fetched_grace_{kDefaultFetchedGrace};
   std::chrono::milliseconds unfetched_grace_{kDefaultUnfetchedGrace};
   uint64_t reuse_count_{0};
+  uint64_t reclaimed_count_{0};
+  uint64_t instance_id_{0};
+  uint64_t next_block_id_{1};
+  bool use_slots_{true};
+  bool slots_initialized_{false};
+  std::shared_ptr<BlockSlots> slots_;
+  uint32_t next_unused_slot_{0};
+  std::vector<uint32_t> retired_slots_;  // slots of freed blocks, reusable once unreferenced
   static std::atomic<bool> alive_;
 };
 

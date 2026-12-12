@@ -17,6 +17,7 @@
 
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <utility>
 
 #include "qc_buffer/qc_buffer.hpp"
@@ -90,6 +91,32 @@ inline const uint8_t * get_data_ptr(const rosidl::Buffer<uint8_t> & buffer)
   }
   const auto & qc = impl->get_qc_buffer();
   return qc ? qc->data() : nullptr;
+}
+
+/// Identity of the pooled block that holds a buffer's data.
+struct BlockIdentity
+{
+  uint64_t pool_instance_id;  ///< random id of the publisher's buffer pool
+  uint64_t block_id;          ///< block within that pool
+};
+
+/// Identity of the pooled block behind \p buffer, if any.
+///
+/// A publisher's pool reuses blocks across publications, and a subscriber maps
+/// each block once, so consecutive messages often share a block. The identity,
+/// together with get_dmabuf_fd() and get_data_ptr(), stays the same for every
+/// message backed by that block in this process: accelerator registrations (for
+/// example QnnMem_register) can be cached per identity instead of being redone
+/// for every message. Keep the message alive while the accelerator uses it; the
+/// publisher may rewrite the block once every message referencing it is gone.
+inline std::optional<BlockIdentity> get_block_identity(const rosidl::Buffer<uint8_t> & buffer)
+{
+  const auto * impl = detail::qc_impl_of(buffer);
+  if (!impl || !impl->get_qc_buffer() || impl->get_qc_buffer()->block_id() == 0) {
+    return std::nullopt;
+  }
+  const auto & qc = impl->get_qc_buffer();
+  return BlockIdentity{qc->pool_instance_id(), qc->block_id()};
 }
 
 }  // namespace qc_buffer_backend

@@ -27,3 +27,9 @@ uint64 dmabuf_size         # Byte size for mapping
 # --- Reserved for Phase 2 (cross-process SCM_RIGHTS); not populated in Phase 1 ---
 bool   use_ipc             # Whether cross-process IPC is used (always false in Phase 1)
 string ipc_socket_path     # Phase 2: Unix socket path for passing the fd
+
+# Pooled block protocol (explicit release). block_id == 0 selects the per-publication
+# path above (uid looked up in the publisher's FdBroker).
+uint64 pool_instance_id    # Random id of the publisher's QcBufferPool
+uint64 block_id            # Pooled block holding the publication (unique within the pool)
+uint32 slot_index          # Index of the block's entry in the publisher's shared slot table
