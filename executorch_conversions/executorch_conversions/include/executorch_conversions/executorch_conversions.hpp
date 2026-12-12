@@ -61,6 +61,15 @@ EXECUTORCH_CONVERSIONS_PUBLIC std::unique_ptr<TensorMsg> allocate_tensor_msg(
   executorch::aten::ScalarType dtype,
   std::optional<executorch::aten::Device> device = std::nullopt);
 
+/// Allocates a contiguous message in the storage of the named backend, on its
+/// plugin's default device. Use it for a backend that is not the default for its
+/// device type, such as "qc" (Qualcomm accelerator-shared host memory, see
+/// executorch_conversions_qc). Throws when no available plugin provides backend.
+EXECUTORCH_CONVERSIONS_PUBLIC std::unique_ptr<TensorMsg> allocate_tensor_msg(
+  const std::vector<int64_t> & shape,
+  executorch::aten::ScalarType dtype,
+  const std::string & backend);
+
 /// Views borrow msg storage. msg must outlive the view, and the view must be released
 /// before publishing. Returns null when msg has no data, and throws for a message it
 /// cannot view, for example one that is not contiguous.

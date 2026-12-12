@@ -139,7 +139,9 @@ private:
         if (!plugin->available()) {
           continue;
         }
-        if (backends_.emplace(plugin->backend(), plugin).second) {
+        if (backends_.emplace(plugin->backend(), plugin).second &&
+          plugin->serves_device_by_default())
+        {
           devices_.emplace(plugin->device_type(), plugin);
         }
       } catch (const std::exception &) {
@@ -443,6 +445,21 @@ std::unique_ptr<TensorMsg> allocate_tensor_msg(
   auto msg = std::make_unique<TensorMsg>();
   set_metadata(*msg, shape, strides, describe_dtype(dtype));
   plugin->allocate(*msg, byte_count(shape, dtype), selected_device);
+  return msg;
+}
+
+std::unique_ptr<TensorMsg> allocate_tensor_msg(
+  const std::vector<int64_t> & shape,
+  ScalarType dtype,
+  const std::string & backend)
+{
+  auto plugin = Registry::instance().for_backend(backend);
+
+  const auto strides = contiguous_strides(shape);
+  check_executorch_limits(shape, strides);
+  auto msg = std::make_unique<TensorMsg>();
+  set_metadata(*msg, shape, strides, describe_dtype(dtype));
+  plugin->allocate(*msg, byte_count(shape, dtype), Device(plugin->device_type()));
   return msg;
 }
 
