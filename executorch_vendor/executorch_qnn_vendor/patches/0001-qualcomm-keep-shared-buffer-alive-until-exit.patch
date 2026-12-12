@@ -1,0 +1,62 @@
+diff --git a/backends/qualcomm/runtime/SharedBuffer.cpp b/backends/qualcomm/runtime/SharedBuffer.cpp
+index 186cae2..e8c5c4e 100644
+--- a/backends/qualcomm/runtime/SharedBuffer.cpp
++++ b/backends/qualcomm/runtime/SharedBuffer.cpp
+@@ -80,7 +80,11 @@ size_t SharedBuffer::GetAllocatedSize(void* buf) {
+ 
+ SharedBuffer& SharedBuffer::GetSharedBufferManager() {
+   std::lock_guard<std::mutex> lk(init_mutex_);
+-  static SharedBuffer shared_buffer_manager;
++  // Never destroyed: applications free custom memory (and graph programs
++  // release their handles) from their own static destructors and atexit
++  // handlers, which can run after a function-local static is destroyed.
++  // The process exit releases the RPC memory library.
++  static SharedBuffer& shared_buffer_manager = *new SharedBuffer();
+   if (!shared_buffer_manager.GetInitialize()) {
+ #if defined(__aarch64__) && !defined(_WIN32)
+     Error status = shared_buffer_manager.Load();
+@@ -94,13 +98,7 @@ SharedBuffer& SharedBuffer::GetSharedBufferManager() {
+   return shared_buffer_manager;
+ }
+ 
+-SharedBuffer::~SharedBuffer() {
+-#if defined(__aarch64__) && !defined(_WIN32)
+-  if (initialize_) {
+-    SharedBuffer::GetSharedBufferManager().UnLoad();
+-  }
+-#endif
+-};
++SharedBuffer::~SharedBuffer() = default;
+ 
+ void* SharedBuffer::AllocMem(size_t bytes, size_t alignment) {
+   if (!initialize_) {
+@@ -201,16 +199,6 @@ void SharedBuffer::AddCusomMemTensorAddr(void* tensor_addr, void* custom_mem) {
+   }
+   custom_mem_to_tensor_addr_[custom_mem].insert(tensor_addr);
+ };
+-
+-Error SharedBuffer::UnLoad() {
+-  if (pal::dynamic_loading::DlClose(lib_cdsp_rpc_) != 0) {
+-    QNN_EXECUTORCH_LOG_ERROR(
+-        "Unable to close shared buffer. dlerror(): %s",
+-        pal::dynamic_loading::DlError());
+-    return Error::Internal;
+-  };
+-  return Error::Ok;
+-}
+ } // namespace qnn
+ } // namespace backends
+ } // namespace executorch
+diff --git a/backends/qualcomm/runtime/SharedBuffer.h b/backends/qualcomm/runtime/SharedBuffer.h
+index 6bf06a6..f42a1a3 100644
+--- a/backends/qualcomm/runtime/SharedBuffer.h
++++ b/backends/qualcomm/runtime/SharedBuffer.h
+@@ -69,8 +69,6 @@ class SharedBuffer final {
+   // dlopen RPCMem library and dlysm required functions
+   executorch::runtime::Error Load();
+ 
+-  executorch::runtime::Error UnLoad();
+-
+   // Pointer to the dlopen'd libcdsprpc.so shared library which contains
+   // rpcmem_alloc, rpcmem_free, rpcmem_to_fd APIs
+   void* lib_cdsp_rpc_;

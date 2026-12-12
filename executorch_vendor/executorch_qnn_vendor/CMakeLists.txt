@@ -29,9 +29,13 @@ endif()
 # on the system, and it links executorch_vendor's runtime (one backend registry
 # per process).
 #
-# The build applies patches/0001-*.patch, which lets an application register
-# memory it already owns (a dma-buf it imported, for example) as QNN shared
-# memory: QnnExecuTorchRegisterExternalMem / QnnExecuTorchDeRegisterExternalMem.
+# The build applies two patches:
+# - patches/0001-*.patch keeps the delegate's shared-buffer manager alive until
+#   the process exits, so freeing or deregistering memory from a static
+#   destructor or an atexit handler is safe.
+# - patches/0002-*.patch lets an application register memory it already owns
+#   (a dma-buf it imported, for example) as QNN shared memory:
+#   QnnExecuTorchRegisterExternalMem / QnnExecuTorchDeRegisterExternalMem.
 
 find_package(executorch_vendor REQUIRED)
 
@@ -113,7 +117,8 @@ externalproject_add(executorch_qnn
   SOURCE_DIR "${_source}"
   BINARY_DIR "${_build}"
   PATCH_COMMAND ${GIT_EXECUTABLE} apply --whitespace=nowarn
-    "${CMAKE_CURRENT_SOURCE_DIR}/patches/0001-qualcomm-register-external-memory-as-shared-buffers.patch"
+    "${CMAKE_CURRENT_SOURCE_DIR}/patches/0001-qualcomm-keep-shared-buffer-alive-until-exit.patch"
+    "${CMAKE_CURRENT_SOURCE_DIR}/patches/0002-qualcomm-register-external-memory-as-shared-buffers.patch"
   # The checkout holds XML test data that colcon test-result would read as
   # test results, since it scans the build folder.
   COMMAND ${CMAKE_COMMAND} -DDIR=<SOURCE_DIR> -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/remove_xml.cmake"

@@ -45,7 +45,7 @@ index ff9fee6..f1ff6a4 100644
 +      .DeRegisterExternalMem(base);
 +}
 diff --git a/backends/qualcomm/runtime/SharedBuffer.cpp b/backends/qualcomm/runtime/SharedBuffer.cpp
-index 186cae2..ebb938e 100644
+index e8c5c4e..b56638a 100644
 --- a/backends/qualcomm/runtime/SharedBuffer.cpp
 +++ b/backends/qualcomm/runtime/SharedBuffer.cpp
 @@ -7,6 +7,9 @@
@@ -152,7 +152,7 @@ index 186cae2..ebb938e 100644
  }
  
  SharedBuffer& SharedBuffer::GetSharedBufferManager() {
-@@ -127,6 +199,13 @@ void* SharedBuffer::AllocMem(size_t bytes, size_t alignment) {
+@@ -125,6 +197,13 @@ void* SharedBuffer::AllocMem(size_t bytes, size_t alignment) {
  }
  
  int32_t SharedBuffer::MemToFd(void* buf) {
@@ -167,7 +167,7 @@ index 186cae2..ebb938e 100644
    if (!initialize_) {
      QNN_EXECUTORCH_LOG_ERROR("Shared memory not initialized.");
 diff --git a/backends/qualcomm/runtime/SharedBuffer.h b/backends/qualcomm/runtime/SharedBuffer.h
-index 6bf06a6..dcabfe1 100644
+index f42a1a3..4dcae8c 100644
 --- a/backends/qualcomm/runtime/SharedBuffer.h
 +++ b/backends/qualcomm/runtime/SharedBuffer.h
 @@ -11,10 +11,12 @@
@@ -207,7 +207,7 @@ index 6bf06a6..dcabfe1 100644
   private:
    SharedBuffer() = default;
  
-@@ -88,6 +100,17 @@ class SharedBuffer final {
+@@ -86,6 +98,17 @@ class SharedBuffer final {
    // remain linked to this custom memory.
    std::unordered_map<void*, std::unordered_set<void*>>
        custom_mem_to_tensor_addr_;
