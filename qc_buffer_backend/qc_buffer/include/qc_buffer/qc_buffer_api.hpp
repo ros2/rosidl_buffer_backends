@@ -22,6 +22,7 @@
 
 #include "qc_buffer/qc_buffer.hpp"
 #include "qc_buffer/qc_buffer_impl.hpp"
+#include "qc_buffer/unmap_listeners.hpp"
 #include "rosidl_buffer/buffer.hpp"
 
 namespace qc_buffer_backend
@@ -117,6 +118,30 @@ inline std::optional<BlockIdentity> get_block_identity(const rosidl::Buffer<uint
   }
   const auto & qc = impl->get_qc_buffer();
   return BlockIdentity{qc->pool_instance_id(), qc->block_id()};
+}
+
+/// CPU mapping of the pooled block behind a buffer.
+struct BlockMapping
+{
+  void * base;   ///< start of the block's mapping in this process
+  int fd;        ///< the block's dma-buf, owned by qc_buffer
+  size_t bytes;  ///< size of the mapping
+};
+
+/// Mapping of the pooled block behind \p buffer, if any.
+///
+/// The buffer's data starts at \p base. The mapping stays valid, at the same
+/// address, until qc_buffer releases the block, which it announces to the
+/// listeners registered with add_unmap_listener() (see unmap_listeners.hpp):
+/// accelerator registrations of the mapping can be kept until then.
+inline std::optional<BlockMapping> get_block_mapping(const rosidl::Buffer<uint8_t> & buffer)
+{
+  const auto * impl = detail::qc_impl_of(buffer);
+  if (!impl || !impl->get_qc_buffer() || impl->get_qc_buffer()->block_id() == 0) {
+    return std::nullopt;
+  }
+  const auto & qc = impl->get_qc_buffer();
+  return BlockMapping{const_cast<uint8_t *>(qc->data()), qc->dmabuf_fd(), qc->size()};
 }
 
 }  // namespace qc_buffer_backend

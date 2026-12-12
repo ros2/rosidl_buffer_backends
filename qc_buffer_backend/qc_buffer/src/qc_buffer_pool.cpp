@@ -29,6 +29,7 @@
 #include "qc_buffer/fd_broker.hpp"
 #include "qc_buffer/qc_error.hpp"
 #include "qc_buffer/rpcmem_loader.hpp"
+#include "qc_buffer/unmap_listeners.hpp"
 #include "rcutils/logging_macros.h"
 
 namespace qc_buffer_backend
@@ -305,6 +306,7 @@ void QcBufferPool::free_block_locked(const Block & block)
   if (FdBroker::constructed()) {
     FdBroker::instance().unregister_block(block.block_id);
   }
+  detail::notify_unmap(block.ptr);
   RpcMemLoader::instance().free(block.ptr);
 }
 

@@ -26,6 +26,7 @@
 #include <cstring>
 #include <memory>
 #include <optional>
+#include <set>
 #include <string>
 #include <thread>
 #include <utility>
@@ -37,6 +38,7 @@
 #include "qc_buffer/qc_buffer_api.hpp"
 #include "qc_buffer/qc_buffer_pool.hpp"
 #include "qc_buffer/rpcmem_loader.hpp"
+#include "qc_buffer/unmap_listeners.hpp"
 
 using qc_buffer_backend::BlockImportRequest;
 using qc_buffer_backend::BlockSlot;
@@ -212,6 +214,50 @@ TEST_F(ReleaseProtocolTest, LaterPublicationsOfABlockHitTheCache)
   }
   EXPECT_EQ(cache.misses(), misses + 1) << "one broker round trip per block";
   EXPECT_EQ(cache.hits(), hits + 4);
+}
+
+TEST_F(ReleaseProtocolTest, BlockMappingDescribesTheBufferStorage)
+{
+  rosidl::Buffer<uint8_t> published = qc_buffer_backend::allocate_buffer(kSize);
+  auto mapping = qc_buffer_backend::get_block_mapping(published);
+  ASSERT_TRUE(mapping.has_value());
+  EXPECT_EQ(mapping->base, qc_buffer_backend::get_data_ptr(published));
+  EXPECT_EQ(mapping->fd, qc_buffer_backend::get_dmabuf_fd(published));
+  EXPECT_GE(mapping->bytes, kSize);
+  rosidl::Buffer<uint8_t> cpu;
+  EXPECT_FALSE(qc_buffer_backend::get_block_mapping(cpu).has_value());
+}
+
+TEST_F(ReleaseProtocolTest, UnmapListenersSeeEveryReleasedMapping)
+{
+  std::set<const void *> released;
+  const uint64_t id = qc_buffer_backend::add_unmap_listener(
+    [&released](const void * base) {released.insert(base);});
+  auto & cache = ImportCache::instance();
+  const void * owned = nullptr;
+  const void * imported = nullptr;
+  {
+    QcBuffer frame(kSize);
+    owned = frame.data();
+    auto taken = cache.take(offer(frame));
+    ASSERT_EQ(taken.status, ImportCache::Status::kOk);
+    imported = taken.impl->get_qc_buffer()->data();
+    ASSERT_NE(imported, owned) << "the reader maps the block on its own";
+  }
+  EXPECT_TRUE(released.empty()) << "a block back in the pool or the cache is still mapped";
+
+  cache.clear();
+  EXPECT_EQ(released.count(imported), 1u) << "evicted import not announced";
+  QcBufferPool::instance().clear();
+  EXPECT_EQ(released.count(owned), 1u) << "freed pooled block not announced";
+
+  qc_buffer_backend::remove_unmap_listener(id);
+  released.clear();
+  {
+    QcBuffer frame(kSize);
+  }
+  QcBufferPool::instance().clear();
+  EXPECT_TRUE(released.empty()) << "a removed listener was called";
 }
 
 TEST_F(ReleaseProtocolTest, IdentityIsStableAcrossPublicationsOfABlock)

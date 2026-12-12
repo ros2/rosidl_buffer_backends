@@ -22,6 +22,7 @@ add_library(${PROJECT_NAME} SHARED
   src/block_slots.cpp
   src/import_cache.cpp
   src/fd_broker.cpp
+  src/unmap_listeners.cpp
 )
 
 target_include_directories(${PROJECT_NAME} PUBLIC
