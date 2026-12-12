@@ -59,6 +59,23 @@ public:
   size_t size() const {return size_;}
   uint64_t uid() const {return uid_;}
 
+  /// Identity of the pooled block holding the data: the publisher's pool
+  /// instance and block id (0 if the memory is not a pooled block). It stays the
+  /// same for every publication that reuses the block, in the publisher and in
+  /// readers that import it, so accelerator registrations can be cached on it.
+  uint64_t pool_instance_id() const {return pool_instance_id_;}
+  uint64_t block_id() const {return block_id_;}
+  /// Index of the block's shared slot, or UINT32_MAX.
+  uint32_t slot_index() const {return slot_index_;}
+
+  /// Record the pooled block an imported mapping belongs to (reader side).
+  void set_block_identity(uint64_t pool_instance_id, uint64_t block_id, uint32_t slot_index)
+  {
+    pool_instance_id_ = pool_instance_id;
+    block_id_ = block_id;
+    slot_index_ = slot_index;
+  }
+
 private:
   void reset() noexcept;
 
@@ -69,6 +86,9 @@ private:
   size_t size_{0};
   uint64_t uid_{0};
   int baseline_refcount_{-1};
+  uint64_t pool_instance_id_{0};
+  uint64_t block_id_{0};
+  uint32_t slot_index_{UINT32_MAX};
   Origin origin_{Origin::kRpcmem};
 };
 

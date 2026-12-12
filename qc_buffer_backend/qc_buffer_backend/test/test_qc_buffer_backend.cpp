@@ -24,6 +24,7 @@
 #include "qc_buffer/qc_buffer.hpp"
 #include "qc_buffer/qc_buffer_api.hpp"
 #include "qc_buffer/qc_buffer_impl.hpp"
+#include "qc_buffer/qc_buffer_pool.hpp"
 #include "qc_buffer/rpcmem_loader.hpp"
 #include "qc_buffer_backend/qc_buffer_backend.hpp"
 #include "qc_buffer_backend_msgs/msg/qc_buffer_descriptor.hpp"
@@ -205,6 +206,58 @@ TEST(QcBufferBackendTest, RoundTripZeroCopy)
   EXPECT_EQ(sub_impl->get_qc_buffer()->data()[7], 0xAD);
   // dma-buf fd is available for HTP accelerator registration.
   EXPECT_GE(sub_impl->get_qc_buffer()->dmabuf_fd(), 0);
+}
+
+// A pooled block is offered through the block protocol and its identity is
+// preserved on the subscriber side.
+TEST(QcBufferBackendTest, PooledBlockUsesBlockProtocol)
+{
+  if (!RpcMemLoader::instance().available()) {
+    GTEST_SKIP() << "rpcmem not available";
+  }
+  QcBufferBackend backend;
+  auto ep = make_endpoint();
+  QcBufferImpl<uint8_t> pub_impl(4096);
+  if (pub_impl.get_qc_buffer()->slot_index() == qc_buffer_backend::QcBufferPool::kNoSlot) {
+    GTEST_SKIP() << "shared slot table unavailable";
+  }
+  auto desc_ptr = backend.create_descriptor_with_endpoint(&pub_impl, ep);
+  ASSERT_NE(desc_ptr, nullptr);
+  const auto * desc =
+    static_cast<const qc_buffer_backend_msgs::msg::QcBufferDescriptor *>(desc_ptr.get());
+  EXPECT_EQ(desc->pool_instance_id, qc_buffer_backend::QcBufferPool::instance().instance_id());
+  EXPECT_EQ(desc->block_id, pub_impl.get_qc_buffer()->block_id());
+  EXPECT_EQ(desc->slot_index, pub_impl.get_qc_buffer()->slot_index());
+
+  auto sub_result = backend.from_descriptor_with_endpoint(desc_ptr.get(), ep);
+  const auto * sub_impl = static_cast<const QcBufferImpl<uint8_t> *>(sub_result.get());
+  ASSERT_NE(sub_impl->get_qc_buffer(), nullptr);
+  EXPECT_EQ(sub_impl->get_qc_buffer()->block_id(), desc->block_id);
+  EXPECT_EQ(sub_impl->get_qc_buffer()->pool_instance_id(), desc->pool_instance_id);
+}
+
+// A block imported from another publisher cannot be offered again without a copy
+// (its owner may recycle it once the relay drops its reference).
+TEST(QcBufferBackendTest, ImportedBlockIsNotReoffered)
+{
+  if (!RpcMemLoader::instance().available()) {
+    GTEST_SKIP() << "rpcmem not available";
+  }
+  QcBufferBackend backend;
+  auto ep = make_endpoint();
+  QcBufferImpl<uint8_t> pub_impl(4096);
+  if (pub_impl.get_qc_buffer()->slot_index() == qc_buffer_backend::QcBufferPool::kNoSlot) {
+    GTEST_SKIP() << "shared slot table unavailable";
+  }
+  auto desc_ptr = backend.create_descriptor_with_endpoint(&pub_impl, ep);
+  auto sub_result = backend.from_descriptor_with_endpoint(desc_ptr.get(), ep);
+  auto * received = static_cast<QcBufferImpl<uint8_t> *>(sub_result.get());
+  ASSERT_NE(received->get_qc_buffer(), nullptr);
+  // Pretend it came from another process's pool.
+  received->get_qc_buffer()->set_block_identity(
+    desc_ptr ? 0x1234 : 0, received->get_qc_buffer()->block_id(),
+    received->get_qc_buffer()->slot_index());
+  EXPECT_EQ(backend.create_descriptor_with_endpoint(received, ep), nullptr);
 }
 
 // Roundtrip with broker miss (stale uid) returns empty impl, not crash.

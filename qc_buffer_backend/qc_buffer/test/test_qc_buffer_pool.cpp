@@ -97,6 +97,9 @@ protected:
     }
     auto & pool = QcBufferPool::instance();
     pool.clear();
+    // These tests cover blocks without a shared slot (slot table full or
+    // unavailable), which are reused based on the kernel dma-buf refcount.
+    pool.set_use_slots(false);
     pool.set_max_bytes(QcBufferPool::kDefaultMaxBytes);
     pool.set_retire_grace(milliseconds(0), milliseconds(0));
     // The kernel must report dma-buf references for the pool to reuse anything.
@@ -110,6 +113,7 @@ protected:
   {
     auto & pool = QcBufferPool::instance();
     pool.clear();
+    pool.set_use_slots(true);
     pool.set_max_bytes(QcBufferPool::kDefaultMaxBytes);
     pool.set_retire_grace(
       QcBufferPool::kDefaultFetchedGrace, QcBufferPool::kDefaultUnfetchedGrace);

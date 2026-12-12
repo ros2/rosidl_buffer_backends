@@ -67,6 +67,14 @@ FdBroker::~FdBroker()
     ::close(entry.dup_fd);
   }
   table_.clear();
+  for (auto & [block_id, fd] : blocks_) {
+    ::close(fd);
+  }
+  blocks_.clear();
+  if (slots_fd_ >= 0) {
+    ::close(slots_fd_);
+    slots_fd_ = -1;
+  }
 }
 
 void FdBroker::start()
@@ -129,10 +137,16 @@ void FdBroker::handle_connection(int conn_fd)
   ::setsockopt(conn_fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
   ::setsockopt(conn_fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
 
-  // Read request: [uint64_t uid]
+  // Read request: [uint64_t uid] or [kBlockRequestMagic][uint64_t block_id]
   uint64_t uid = 0;
   ssize_t n = ::recv(conn_fd, &uid, sizeof(uid), MSG_WAITALL);
   if (n != static_cast<ssize_t>(sizeof(uid))) {
+    ::close(conn_fd);
+    active_connections_.fetch_sub(1, std::memory_order_release);
+    return;
+  }
+  if (uid == kBlockRequestMagic) {
+    handle_block_request(conn_fd);
     ::close(conn_fd);
     active_connections_.fetch_sub(1, std::memory_order_release);
     return;
@@ -222,6 +236,100 @@ void FdBroker::register_buffer(uint64_t uid, int fd, uint64_t dmabuf_size)
       table_.erase(it);
     }
   }
+}
+
+void FdBroker::handle_block_request(int conn_fd)
+{
+  uint64_t block_id = 0;
+  if (::recv(conn_fd, &block_id, sizeof(block_id), MSG_WAITALL) !=
+    static_cast<ssize_t>(sizeof(block_id)))
+  {
+    return;
+  }
+
+  // Dup both fds under the lock so that a concurrent unregister cannot close them.
+  int fds[2] = {-1, -1};
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    auto it = blocks_.find(block_id);
+    if (it != blocks_.end() && slots_fd_ >= 0) {
+      fds[0] = ::dup(it->second);
+      fds[1] = ::dup(slots_fd_);
+    }
+  }
+  if (fds[0] < 0 || fds[1] < 0) {
+    for (int fd : fds) {
+      if (fd >= 0) {
+        ::close(fd);
+      }
+    }
+    uint8_t miss = kStatusMiss;
+    ::send(conn_fd, &miss, 1, MSG_NOSIGNAL);
+    return;
+  }
+
+  uint8_t status = kStatusOk;
+  struct iovec iov{&status, 1};
+  union {
+    char buf[CMSG_SPACE(sizeof(fds))];
+    struct cmsghdr align;
+  } cmsg_buf{};
+  struct msghdr msg{};
+  msg.msg_iov = &iov;
+  msg.msg_iovlen = 1;
+  msg.msg_control = cmsg_buf.buf;
+  msg.msg_controllen = sizeof(cmsg_buf.buf);
+  struct cmsghdr * cmsg = CMSG_FIRSTHDR(&msg);
+  cmsg->cmsg_level = SOL_SOCKET;
+  cmsg->cmsg_type = SCM_RIGHTS;
+  cmsg->cmsg_len = CMSG_LEN(sizeof(fds));
+  std::memcpy(CMSG_DATA(cmsg), fds, sizeof(fds));
+  ::sendmsg(conn_fd, &msg, MSG_NOSIGNAL);
+  ::close(fds[0]);
+  ::close(fds[1]);
+}
+
+void FdBroker::register_block(uint64_t block_id, int fd, uint64_t dmabuf_size, int slots_fd)
+{
+  (void)dmabuf_size;
+  if (!running_ || block_id == 0 || fd < 0 || slots_fd < 0) {
+    return;
+  }
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (slots_fd_ < 0) {
+    slots_fd_ = ::dup(slots_fd);
+    if (slots_fd_ < 0) {
+      return;
+    }
+  }
+  if (blocks_.count(block_id)) {
+    return;
+  }
+  const int dup_fd = ::dup(fd);
+  if (dup_fd < 0) {
+    RCUTILS_LOG_WARN_NAMED(
+      "qc_buffer_backend",
+      "FdBroker: dup() failed during register_block %" PRIu64 ": %s",
+      block_id, strerror(errno));
+    return;
+  }
+  blocks_[block_id] = dup_fd;
+}
+
+void FdBroker::unregister_block(uint64_t block_id)
+{
+  std::lock_guard<std::mutex> lock(mutex_);
+  auto it = blocks_.find(block_id);
+  if (it != blocks_.end()) {
+    ::close(it->second);
+    blocks_.erase(it);
+  }
+}
+
+bool FdBroker::holds_block(uint64_t block_id) const
+{
+  std::lock_guard<std::mutex> lock(mutex_);
+  return blocks_.count(block_id) != 0;
 }
 
 void FdBroker::erase_locked(uint64_t uid)
