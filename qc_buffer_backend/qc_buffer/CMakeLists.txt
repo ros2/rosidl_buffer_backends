@@ -18,6 +18,7 @@ find_package(rcutils REQUIRED)
 add_library(${PROJECT_NAME} SHARED
   src/rpcmem_loader.cpp
   src/qc_buffer.cpp
+  src/qc_buffer_pool.cpp
   src/fd_broker.cpp
 )
 
@@ -67,6 +68,15 @@ if(BUILD_TESTING)
     target_link_libraries(test_qc_buffer
       ${PROJECT_NAME}
       rosidl_buffer::rosidl_buffer
+    )
+  endif()
+
+  ament_add_gtest(test_qc_buffer_pool
+    test/test_qc_buffer_pool.cpp
+  )
+  if(TARGET test_qc_buffer_pool)
+    target_link_libraries(test_qc_buffer_pool
+      ${PROJECT_NAME}
     )
   endif()
 endif()

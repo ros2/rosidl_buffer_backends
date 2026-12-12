@@ -18,10 +18,9 @@
 #include <unistd.h>
 
 #include <atomic>
-#include <string>
 #include <utility>
 
-#include "qc_buffer/qc_error.hpp"
+#include "qc_buffer/qc_buffer_pool.hpp"
 #include "qc_buffer/rpcmem_loader.hpp"
 
 namespace qc_buffer_backend
@@ -44,26 +43,11 @@ QcBuffer::QcBuffer(size_t byte_size)
     return;
   }
 
-  auto & loader = RpcMemLoader::instance();
-  if (!loader.available()) {
-    throw QcError(
-            "qc buffer allocation requested but rpcmem (libcdsprpc.so) is unavailable");
-  }
-
-  ptr_ = static_cast<uint8_t *>(
-    loader.alloc(kRpcmemHeapIdSystem, kRpcmemDefaultFlags, byte_size));
-  if (ptr_ == nullptr) {
-    throw QcError("rpcmem_alloc failed for " + std::to_string(byte_size) + " bytes");
-  }
-
-  fd_ = loader.to_fd(ptr_);
-  if (fd_ < 0) {
-    loader.free(ptr_);
-    ptr_ = nullptr;
-    throw QcError("rpcmem_to_fd failed");
-  }
-
-  size_ = byte_size;
+  const QcBufferPool::Block block = QcBufferPool::instance().acquire(byte_size);
+  ptr_ = block.ptr;
+  fd_ = block.fd;
+  size_ = block.size;
+  baseline_refcount_ = block.baseline_refcount;
   uid_ = next_uid();
   origin_ = Origin::kRpcmem;
 }
@@ -80,12 +64,13 @@ QcBuffer::~QcBuffer()
 
 QcBuffer::QcBuffer(QcBuffer && other) noexcept
 : ptr_(other.ptr_), fd_(other.fd_), size_(other.size_),
-  uid_(other.uid_), origin_(other.origin_)
+  uid_(other.uid_), baseline_refcount_(other.baseline_refcount_), origin_(other.origin_)
 {
   other.ptr_ = nullptr;
   other.fd_ = -1;
   other.size_ = 0;
   other.uid_ = 0;
+  other.baseline_refcount_ = -1;
 }
 
 QcBuffer & QcBuffer::operator=(QcBuffer && other) noexcept
@@ -96,11 +81,13 @@ QcBuffer & QcBuffer::operator=(QcBuffer && other) noexcept
     fd_ = other.fd_;
     size_ = other.size_;
     uid_ = other.uid_;
+    baseline_refcount_ = other.baseline_refcount_;
     origin_ = other.origin_;
     other.ptr_ = nullptr;
     other.fd_ = -1;
     other.size_ = 0;
     other.uid_ = 0;
+    other.baseline_refcount_ = -1;
   }
   return *this;
 }
@@ -114,13 +101,30 @@ void QcBuffer::reset() noexcept
         ::close(fd_);
       }
     } else {
-      RpcMemLoader::instance().free(ptr_);
+      bool pooled = false;
+      if (QcBufferPool::alive()) {
+        QcBufferPool::Block block;
+        block.ptr = ptr_;
+        block.fd = fd_;
+        block.size = size_;
+        block.baseline_refcount = baseline_refcount_;
+        try {
+          QcBufferPool::instance().release(block, uid_);
+          pooled = true;
+        } catch (...) {
+          // e.g. std::bad_alloc while recording the block: free it instead.
+        }
+      }
+      if (!pooled) {
+        RpcMemLoader::instance().free(ptr_);
+      }
     }
     ptr_ = nullptr;
   }
   fd_ = -1;
   size_ = 0;
   uid_ = 0;
+  baseline_refcount_ = -1;
 }
 
 }  // namespace qc_buffer_backend

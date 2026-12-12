@@ -14,6 +14,7 @@ qc_buffer_backend/
 │   ├── include/qc_buffer/
 │   │   ├── rpcmem_loader.hpp           dlopen(libcdsprpc.so) + rpcmem_* symbols
 │   │   ├── qc_buffer.hpp               RAII holder for one ION/dma-buf allocation
+│   │   ├── qc_buffer_pool.hpp          process-wide pool that reuses idle allocations
 │   │   ├── qc_buffer_impl.hpp          rosidl::BufferImplBase<uint8_t> implementation
 │   │   ├── qc_buffer_api.hpp           user API: allocate_buffer / get_data_ptr / get_dmabuf_fd
 │   │   ├── fd_broker.hpp               per-publisher fd broker (SCM_RIGHTS delivery)
@@ -73,6 +74,30 @@ if (msg->data.get_backend_type() == "qc") {
 ```
 
 The backend is loaded by `pluginlib` at runtime; the subscriber only needs `acceptable_buffer_backends = "any"` (or `"qc"`) to receive qc-backed messages.
+
+## Buffer pool
+
+Publishers usually allocate a new payload for every message. Allocating fresh
+rpcmem memory each time costs an `rpcmem_alloc` / `rpcmem_free` pair plus a page
+fault on every page of the payload, so `allocate_buffer()` hands out idle
+allocations of the same size from a process-wide pool (`QcBufferPool`) instead.
+
+A pooled allocation is only handed out again when nothing can still read it:
+
+1. the `FdBroker` no longer offers its previous publication to subscribers, and
+2. the kernel reference count of its dma-buf (`/proc/self/fdinfo`) is back to
+   its value right after allocation, i.e. no subscriber, in any process, still
+   holds an fd or a mapping of it, and no accelerator still has it mapped.
+
+The broker keeps offering a publication for 100 ms after registration once a
+subscriber has imported it (so other subscribers can still import it), and for
+1 s if no subscriber has imported it yet. When no pooled allocation is idle, a
+new one is allocated as before, so the pool never changes what subscribers see.
+
+The pool keeps at most `QC_BUFFER_POOL_MAX_BYTES` bytes of idle allocations
+(default 268435456, i.e. 256 MiB). Allocations that are not reused for 10 s are
+freed. Set `QC_BUFFER_POOL_MAX_BYTES=0` to disable pooling. Kernels that do not
+report dma-buf reference counts disable pooling automatically.
 
 ## Build
 

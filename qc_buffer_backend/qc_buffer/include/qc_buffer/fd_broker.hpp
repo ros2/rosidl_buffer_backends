@@ -16,6 +16,7 @@
 #define QC_BUFFER__FD_BROKER_HPP_
 
 #include <atomic>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <deque>
@@ -49,6 +50,25 @@ public:
   /// Safe to call multiple times with the same uid (idempotent).
   void register_buffer(uint64_t uid, int fd, uint64_t dmabuf_size);
 
+  /// Stop offering \p uid to subscribers once it has been offered long enough.
+  ///
+  /// An entry that was fetched by at least one subscriber is kept for
+  /// \p fetched_grace after registration (so other subscribers can still import
+  /// it); an entry that was never fetched is kept for \p unfetched_grace.
+  /// \return true if \p uid is no longer offered (retired now or already gone),
+  ///         false if it is still within its grace period.
+  bool try_retire(
+    uint64_t uid,
+    std::chrono::milliseconds fetched_grace,
+    std::chrono::milliseconds unfetched_grace);
+
+  /// True if \p uid is currently offered to subscribers.
+  bool offers(uint64_t uid) const;
+
+  /// True while the singleton exists. Lets other components consult the broker
+  /// without creating it (and its socket) as a side effect.
+  static bool constructed() {return constructed_.load(std::memory_order_acquire);}
+
   /// Socket path subscribers should connect to.
   const std::string & socket_path() const {return socket_path_;}
 
@@ -72,7 +92,12 @@ private:
   {
     int dup_fd;
     uint64_t dmabuf_size;
+    std::chrono::steady_clock::time_point registered_at;
+    bool fetched;
   };
+
+  /// Close and forget \p uid. Caller holds mutex_.
+  void erase_locked(uint64_t uid);
 
   /// Shared FIFO window across all publishers in this process.
   static constexpr size_t kCapacity = 64;
@@ -88,6 +113,7 @@ private:
   std::thread worker_;
   std::atomic<bool> running_{false};  // atomic: written by destructor, read by worker
   std::atomic<int> active_connections_{0};  // destructor spins until 0 before teardown
+  static std::atomic<bool> constructed_;
 };
 
 }  // namespace qc_buffer_backend

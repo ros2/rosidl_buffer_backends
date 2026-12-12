@@ -140,7 +140,7 @@ Destruction delegates to `QcBuffer::reset()`, which calls either `rpcmem_free` o
 #### `QcBuffer` — `qc_buffer` package
 
 RAII owner of a single ION / dma-buf allocation. Non-copyable. Two origin variants:
-- **kRpcmem**: allocated by the publisher via `rpcmem_alloc`; `reset()` calls `rpcmem_free`.
+- **kRpcmem**: obtained by the publisher from `QcBufferPool` (an idle pooled allocation or a new `rpcmem_alloc`); `reset()` gives it back to the pool.
 - **kMmap**: mapped by the subscriber via `mmap(fd)`; `reset()` calls `munmap + close(fd)`.
 
 `uid()` is a process-monotonic identifier used by `FdBroker` for fd lookup. `dmabuf_fd()` is the kernel fd passed to the HTP accelerator for zero-copy access.
@@ -148,6 +148,12 @@ RAII owner of a single ION / dma-buf allocation. Non-copyable. Two origin varian
 #### `FdBroker` — `qc_buffer` package
 
 A process-level singleton Unix socket server in the publisher process. `register_buffer()` calls `dup(fd)` on each newly published buffer's dma-buf fd, keeping the kernel dma-buf object alive after `QcBuffer` destructs. Any subscriber (same or different process on the same device) connects, sends the uid, and receives a fd copy via `sendmsg + SCM_RIGHTS`; the broker then closes its own dup. A rolling FIFO window (64 slots) bounds memory retention. The destructor spins on `active_connections_` to ensure all detached connection threads finish before tearing down internal state.
+
+`try_retire(uid, ...)` stops offering a uid once it has been offered long enough: 100 ms after registration if a subscriber has already fetched it, 1 s otherwise (`QcBufferPool` defaults). `constructed()` lets the pool consult the broker without creating it.
+
+#### `QcBufferPool` — `qc_buffer` package
+
+Process-wide pool of publisher allocations. `acquire(size)` returns an idle allocation of exactly `size` bytes or a new one; `release(block, uid)` keeps it for reuse (bounded by `QC_BUFFER_POOL_MAX_BYTES`, default 256 MiB, 0 disables) or frees it. An allocation is idle when the broker has retired its last uid **and** the dma-buf file reference count read from `/proc/self/fdinfo` equals the count recorded right after allocation. Every fd, `mmap`, in-flight `SCM_RIGHTS` message and driver mapping (for example an HTP registration) holds a reference, in any process, so a non-idle allocation is never rewritten. The broker dups the fd under its lock before sending it, so an import that races with retirement is either counted or answered with a miss. Freeing an allocation that is still referenced is safe: the kernel keeps the memory alive for the remaining holders.
 
 #### `RpcMemLoader` — `qc_buffer` package
 
@@ -236,11 +242,11 @@ A **type or contract violation** (e.g. a non-`uint8_t` element type name, or an 
 
 ```mermaid
 flowchart TD
-  A["rpcmem_alloc creates QcBuffer: VA + fd + uid"] --> B["shared_ptr held by published msg"]
+  A["QcBufferPool::acquire: idle pooled block or rpcmem_alloc; new uid"] --> B["shared_ptr held by published msg"]
   B --> C["create_descriptor: FdBroker stores dup(fd)"]
   C --> D["descriptor published over DDS"]
-  B --> E["QcBuffer destructs: rpcmem_free + close(original fd)"]
-  E --> F["dma-buf kept alive by broker's dup_fd"]
+  B --> E["QcBuffer destructs: block returned to QcBufferPool"]
+  E --> F["block reused only after broker retired its uid and dma-buf refcount is back to baseline"]
 
   D --> G["subscriber connects to broker, requests uid"]
   G --> H{"uid still in broker window?"}
@@ -253,4 +259,4 @@ flowchart TD
   M --> N["dma-buf refcount 0 when all subscribers done — memory freed"]
 ```
 
-The `FdBroker` retention window (64 slots, FIFO eviction) bounds how long a buffer's fd is kept available for subscribers. At 30 Hz a window of 64 covers over 2 seconds. A subscriber that arrives after eviction sees a miss and falls back to CPU.
+The `FdBroker` retention window (64 slots, FIFO eviction) bounds how long a buffer's fd is kept available for subscribers. When the publisher wants to reuse the allocation, `QcBufferPool` retires the uid earlier (100 ms after registration once fetched, 1 s if never fetched). At 30 Hz a window of 64 covers over 2 seconds. A subscriber that arrives after eviction sees a miss and falls back to CPU.
