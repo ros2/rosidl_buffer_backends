@@ -1,0 +1,7 @@
+libexecutorch_backend_qnn.so is built from ExecuTorch (https://github.com/pytorch/executorch),
+release v1.6.0, with patches/0001-qualcomm-register-external-memory-as-shared-buffers.patch
+applied. ExecuTorch is licensed under the BSD 3-Clause License; the Qualcomm delegate sources
+are Copyright (c) Qualcomm Innovation Center, Inc., under the same license.
+
+The delegate loads the Qualcomm AI Runtime (QNN) libraries installed on the system at run time.
+They are not part of this package and are covered by Qualcomm's own license.

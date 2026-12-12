@@ -1,0 +1,282 @@
+diff --git a/backends/qualcomm/runtime/QnnExecuTorch.h b/backends/qualcomm/runtime/QnnExecuTorch.h
+index 7d2b27a..054a589 100644
+--- a/backends/qualcomm/runtime/QnnExecuTorch.h
++++ b/backends/qualcomm/runtime/QnnExecuTorch.h
+@@ -92,6 +92,23 @@ QNN_EXECUTORCH_EXPORT void QnnExecuTorchAddCustomMemTensorAddr(
+ /// Free the allocated shared memory.
+ QNN_EXECUTORCH_EXPORT void QnnExecuTorchFreeCustomMem(void* buffer_ptr);
+ 
++/// Register memory the application already owns as shared memory: `bytes`
++/// starting at `base`, the CPU mapping of the dma-buf (or ION buffer) `fd`.
++/// Any graph input or output whose data lies inside that range is then
++/// registered with QnnMem_register instead of being copied, like a tensor
++/// placed with QnnExecuTorchAddCustomMemTensorAddr. Use it for buffers that
++/// come from elsewhere, such as camera frames or buffers imported from
++/// another process. The fd and the mapping must stay valid until
++/// QnnExecuTorchDeRegisterExternalMem(base) returns. Registering a range that
++/// overlaps a registered one fails. Returns true on success.
++QNN_EXECUTORCH_EXPORT bool
++QnnExecuTorchRegisterExternalMem(void* base, int fd, size_t bytes);
++
++/// Forget memory registered with QnnExecuTorchRegisterExternalMem and release
++/// every QNN memory handle created for it. Call it before unmapping or reusing
++/// the memory, and not while a graph that uses it is executing.
++QNN_EXECUTORCH_EXPORT void QnnExecuTorchDeRegisterExternalMem(void* base);
++
+ /// Register the QNN backend with the ExecuTorch runtime living in the caller's
+ /// module. On Windows the backend DLL and the runner exe each carry a private
+ /// copy of executorch_core's backend registry, so the DLL's own static
+diff --git a/backends/qualcomm/runtime/QnnManager.cpp b/backends/qualcomm/runtime/QnnManager.cpp
+index ff9fee6..f1ff6a4 100644
+--- a/backends/qualcomm/runtime/QnnManager.cpp
++++ b/backends/qualcomm/runtime/QnnManager.cpp
+@@ -805,3 +805,13 @@ void QnnExecuTorchAddCustomMemTensorAddr(void* tensor_addr, void* custom_mem) {
+   executorch::backends::qnn::SharedBuffer::GetSharedBufferManager()
+       .AddCusomMemTensorAddr(tensor_addr, custom_mem);
+ }
++
++bool QnnExecuTorchRegisterExternalMem(void* base, int fd, size_t bytes) {
++  return executorch::backends::qnn::SharedBuffer::GetSharedBufferManager()
++      .RegisterExternalMem(base, fd, bytes);
++}
++
++void QnnExecuTorchDeRegisterExternalMem(void* base) {
++  executorch::backends::qnn::SharedBuffer::GetSharedBufferManager()
++      .DeRegisterExternalMem(base);
++}
+diff --git a/backends/qualcomm/runtime/SharedBuffer.cpp b/backends/qualcomm/runtime/SharedBuffer.cpp
+index 186cae2..ebb938e 100644
+--- a/backends/qualcomm/runtime/SharedBuffer.cpp
++++ b/backends/qualcomm/runtime/SharedBuffer.cpp
+@@ -7,6 +7,9 @@
+  */
+ #include <executorch/backends/qualcomm/runtime/Logging.h>
+ #include <executorch/backends/qualcomm/runtime/SharedBuffer.h>
++#include <executorch/backends/qualcomm/runtime/backends/QnnMemManager.h>
++
++#include <algorithm>
+ 
+ #include <pal/DynamicLoading.h>
+ 
+@@ -64,18 +67,87 @@ std::mutex SharedBuffer::init_mutex_;
+ 
+ void* SharedBuffer::GetCustomMemBase(void* buf) {
+   auto it = tensor_addr_to_custom_mem_.find(buf);
+-  if (it == tensor_addr_to_custom_mem_.end()) {
+-    return nullptr;
++  if (it != tensor_addr_to_custom_mem_.end()) {
++    return it->second;
+   }
+-  return it->second;
++  std::lock_guard<std::mutex> lk(external_mutex_);
++  auto ext = FindExternal(buf);
++  return ext == external_mem_.end() ? nullptr : ext->first;
+ }
+ 
+ size_t SharedBuffer::GetAllocatedSize(void* buf) {
+   auto it = allocated_size_map_.find(buf);
+-  if (it == allocated_size_map_.end()) {
+-    return 0;
++  if (it != allocated_size_map_.end()) {
++    return it->second;
++  }
++  std::lock_guard<std::mutex> lk(external_mutex_);
++  auto ext = external_mem_.find(static_cast<char*>(buf));
++  return ext == external_mem_.end() ? 0 : ext->second.bytes;
++}
++
++std::map<char*, SharedBuffer::ExternalMem>::iterator SharedBuffer::FindExternal(
++    void* buf) {
++  char* p = static_cast<char*>(buf);
++  auto it = external_mem_.upper_bound(p);
++  if (it == external_mem_.begin()) {
++    return external_mem_.end();
++  }
++  --it;
++  return p < it->first + it->second.bytes ? it : external_mem_.end();
++}
++
++bool SharedBuffer::RegisterExternalMem(void* base, int fd, size_t bytes) {
++  if (base == nullptr || fd < 0 || bytes == 0) {
++    QNN_EXECUTORCH_LOG_WARN("Invalid external memory %p (fd %d, %zu bytes).",
++        base, fd, bytes);
++    return false;
++  }
++  std::lock_guard<std::mutex> lk(external_mutex_);
++  char* begin = static_cast<char*>(base);
++  // Refuse overlaps: with the range that starts at or before base, and with
++  // the first range that starts after it.
++  auto next = external_mem_.upper_bound(begin);
++  if (next != external_mem_.end() && next->first < begin + bytes) {
++    QNN_EXECUTORCH_LOG_WARN("External memory %p overlaps %p.", base, next->first);
++    return false;
++  }
++  if (next != external_mem_.begin()) {
++    auto prev = std::prev(next);
++    if (prev->first + prev->second.bytes > begin) {
++      if (prev->first == begin && prev->second.fd == fd &&
++          prev->second.bytes == bytes) {
++        return true;  // Already registered, identically.
++      }
++      QNN_EXECUTORCH_LOG_WARN("External memory %p overlaps %p.", base, prev->first);
++      return false;
++    }
+   }
+-  return it->second;
++  external_mem_.emplace(begin, ExternalMem{fd, bytes});
++  return true;
++}
++
++void SharedBuffer::DeRegisterExternalMem(void* base) {
++  std::lock_guard<std::mutex> lk(external_mutex_);
++  auto it = external_mem_.find(static_cast<char*>(base));
++  if (it == external_mem_.end()) {
++    return;
++  }
++  for (QnnMemManager* manager : mem_managers_) {
++    manager->DeRegisterCustomMem(base);
++  }
++  external_mem_.erase(it);
++}
++
++void SharedBuffer::AddMemManager(QnnMemManager* manager) {
++  std::lock_guard<std::mutex> lk(external_mutex_);
++  mem_managers_.push_back(manager);
++}
++
++void SharedBuffer::RemoveMemManager(QnnMemManager* manager) {
++  std::lock_guard<std::mutex> lk(external_mutex_);
++  mem_managers_.erase(
++      std::remove(mem_managers_.begin(), mem_managers_.end(), manager),
++      mem_managers_.end());
+ }
+ 
+ SharedBuffer& SharedBuffer::GetSharedBufferManager() {
+@@ -127,6 +199,13 @@ void* SharedBuffer::AllocMem(size_t bytes, size_t alignment) {
+ }
+ 
+ int32_t SharedBuffer::MemToFd(void* buf) {
++  {
++    std::lock_guard<std::mutex> lk(external_mutex_);
++    auto ext = external_mem_.find(static_cast<char*>(buf));
++    if (ext != external_mem_.end()) {
++      return ext->second.fd;
++    }
++  }
+   int32_t memFd = -1;
+   if (!initialize_) {
+     QNN_EXECUTORCH_LOG_ERROR("Shared memory not initialized.");
+diff --git a/backends/qualcomm/runtime/SharedBuffer.h b/backends/qualcomm/runtime/SharedBuffer.h
+index 6bf06a6..dcabfe1 100644
+--- a/backends/qualcomm/runtime/SharedBuffer.h
++++ b/backends/qualcomm/runtime/SharedBuffer.h
+@@ -11,10 +11,12 @@
+ #include <executorch/runtime/core/error.h>
+ #include <atomic>
+ #include <cstdint>
++#include <map>
+ #include <memory>
+ #include <mutex>
+ #include <unordered_map>
+ #include <unordered_set>
++#include <vector>
+ 
+ using RpcMemAllocFn_t = void* (*)(int, uint32_t, int);
+ using RpcMemFreeFn_t = void (*)(void*);
+@@ -31,6 +33,8 @@ namespace executorch {
+ namespace backends {
+ namespace qnn {
+ 
++class QnnMemManager;
++
+ class SharedBuffer final {
+  public:
+   SharedBuffer(const SharedBuffer&) = delete;
+@@ -63,6 +67,14 @@ class SharedBuffer final {
+ 
+   void* GetCustomMemBase(void* buf);
+ 
++  // Memory owned by the application (see QnnExecuTorchRegisterExternalMem).
++  bool RegisterExternalMem(void* base, int fd, size_t bytes);
++  void DeRegisterExternalMem(void* base);
++
++  // Memory managers holding QNN handles, told when external memory goes away.
++  void AddMemManager(QnnMemManager* manager);
++  void RemoveMemManager(QnnMemManager* manager);
++
+  private:
+   SharedBuffer() = default;
+ 
+@@ -88,6 +100,17 @@ class SharedBuffer final {
+   // remain linked to this custom memory.
+   std::unordered_map<void*, std::unordered_set<void*>>
+       custom_mem_to_tensor_addr_;
++  // External memory: base address -> {fd, bytes}, ordered for range lookup.
++  struct ExternalMem {
++    int fd;
++    size_t bytes;
++  };
++  std::map<char*, ExternalMem> external_mem_;
++  // Returns the external range containing buf, or external_mem_.end().
++  std::map<char*, ExternalMem>::iterator FindExternal(void* buf);
++  std::vector<QnnMemManager*> mem_managers_;
++  // Guards external_mem_ and mem_managers_.
++  std::mutex external_mutex_;
+   std::atomic_bool initialize_{false};
+   static std::mutex init_mutex_;
+ };
+diff --git a/backends/qualcomm/runtime/backends/QnnMemManager.cpp b/backends/qualcomm/runtime/backends/QnnMemManager.cpp
+index bf60c65..d918a79 100644
+--- a/backends/qualcomm/runtime/backends/QnnMemManager.cpp
++++ b/backends/qualcomm/runtime/backends/QnnMemManager.cpp
+@@ -121,6 +121,27 @@ Error QnnMemManager::SetMemHandle(
+   return Error::Ok;
+ }
+ 
++void QnnMemManager::DeRegisterCustomMem(void* custom_mem) {
++  const QnnInterface& qnn_interface = implementation_->GetQnnInterface();
++  for (auto it = pre_registered_handles_.begin();
++       it != pre_registered_handles_.end();) {
++    if (it->first.custom_mem != custom_mem) {
++      ++it;
++      continue;
++    }
++    Qnn_MemHandle_t handle = static_cast<Qnn_MemHandle_t>(it->second);
++    Qnn_ErrorHandle_t error =
++        qnn_interface.qnn_mem_de_register(&handle, /*numHandles=*/1);
++    if (error != QNN_SUCCESS) {
++      QNN_EXECUTORCH_LOG_WARN(
++          "Failed to de-register shared memory. Error %d",
++          QNN_GET_ERROR_CODE(error));
++    }
++    registered_map_.erase(handle);
++    it = pre_registered_handles_.erase(it);
++  }
++}
++
+ void QnnMemManager::DeRegisterMem() {
+   const QnnInterface& qnn_interface = implementation_->GetQnnInterface();
+   Qnn_ErrorHandle_t error = QNN_SUCCESS;
+diff --git a/backends/qualcomm/runtime/backends/QnnMemManager.h b/backends/qualcomm/runtime/backends/QnnMemManager.h
+index 35b0395..3e0ddfd 100644
+--- a/backends/qualcomm/runtime/backends/QnnMemManager.h
++++ b/backends/qualcomm/runtime/backends/QnnMemManager.h
+@@ -25,11 +25,17 @@ class QnnMemManager {
+       QnnExecuTorchLogLevel log_level)
+       : implementation_(implementation),
+         context_(context),
+-        log_level_(log_level) {}
++        log_level_(log_level) {
++    SharedBuffer::GetSharedBufferManager().AddMemManager(this);
++  }
+   ~QnnMemManager() {
++    SharedBuffer::GetSharedBufferManager().RemoveMemManager(this);
+     DeRegisterMem();
+   }
+ 
++  // Release the handles registered for the custom memory starting at base.
++  void DeRegisterCustomMem(void* custom_mem);
++
+   executorch::runtime::Error RegisterIonMem(
+       const std::shared_ptr<TensorWrapper>& tensor_wrapper,
+       int32_t mem_fd,

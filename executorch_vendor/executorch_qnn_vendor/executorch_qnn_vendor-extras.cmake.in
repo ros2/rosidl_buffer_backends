@@ -1,0 +1,46 @@
+# Copyright 2026 Open Source Robotics Foundation, Inc.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# Without the delegate, the package reports itself not found, with the reason.
+# A later find_package skips this file and clears the message, so the reason is
+# also kept in EXECUTORCH_QNN_VENDOR_SKIPPED.
+set(EXECUTORCH_QNN_VENDOR_SKIPPED "@EXECUTORCH_QNN_VENDOR_SKIPPED@")
+if(EXECUTORCH_QNN_VENDOR_SKIPPED)
+  set(EXECUTORCH_QNN_VENDOR_SKIPPED
+    "executorch_qnn_vendor installed no Qualcomm delegate: ${EXECUTORCH_QNN_VENDOR_SKIPPED}")
+  set(executorch_qnn_vendor_FOUND FALSE)
+  set(executorch_qnn_vendor_NOT_FOUND_MESSAGE "${EXECUTORCH_QNN_VENDOR_SKIPPED}")
+else()
+  # QNN SDK the delegate was built against; the QNN libraries it loads at run
+  # time (libQnnHtp.so, ...) must be the same release.
+  set(EXECUTORCH_QNN_VENDOR_QNN_BUILD_ID "@EXECUTORCH_QNN_VENDOR_QNN_BUILD_ID@")
+  find_package(executorch_vendor REQUIRED)
+  set(_executorch_qnn_vendor_prefix "${executorch_qnn_vendor_DIR}/../../../opt/executorch_qnn_vendor")
+  get_filename_component(_executorch_qnn_vendor_prefix "${_executorch_qnn_vendor_prefix}" ABSOLUTE)
+  if(NOT TARGET executorch_qnn_vendor::backend_qnn)
+    # Loading the library registers the QNN delegate with ExecuTorch. Nothing
+    # calls into it directly, so a linker that drops unused libraries
+    # (--as-needed, Ubuntu's default) drops it: link it inside
+    # "-Wl,--no-as-needed" or load EXECUTORCH_QNN_VENDOR_BACKEND_LIBRARY at run
+    # time, as executorch_conversions_qc does.
+    add_library(executorch_qnn_vendor::backend_qnn SHARED IMPORTED)
+    set_target_properties(executorch_qnn_vendor::backend_qnn PROPERTIES
+      IMPORTED_LOCATION "${_executorch_qnn_vendor_prefix}/lib/libexecutorch_backend_qnn.so"
+      IMPORTED_NO_SONAME FALSE
+      INTERFACE_INCLUDE_DIRECTORIES "${_executorch_qnn_vendor_prefix}/include")
+  endif()
+  set(EXECUTORCH_QNN_VENDOR_BACKEND_LIBRARY
+    "${_executorch_qnn_vendor_prefix}/lib/libexecutorch_backend_qnn.so")
+  unset(_executorch_qnn_vendor_prefix)
+endif()
