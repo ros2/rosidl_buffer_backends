@@ -1,0 +1,33 @@
+<?xml version="1.0"?>
+<package format="3">
+  <name>executorch_conversions_qc</name>
+  <version>0.1.2</version>
+  <description>Qualcomm plugin for the ExecuTorch conversion registry: views of qc_buffer messages, registered with the ExecuTorch Qualcomm (QNN) delegate so HTP programs read and write message storage without copies.</description>
+  <maintainer email="ahcorde@gmail.com">Alejandro Hernandez Cordero</maintainer>
+  <license>Apache-2.0</license>
+
+  <buildtool_depend>ament_cmake</buildtool_depend>
+
+  <depend>executorch_conversions</depend>
+  <depend>pluginlib</depend>
+  <depend>qc_buffer</depend>
+  <!-- Optional at build time: without it, views work and HTP programs copy. -->
+  <depend>executorch_qnn_vendor</depend>
+  <exec_depend>qc_buffer_backend</exec_depend>
+  <exec_depend>executorch_conversions_cpu</exec_depend>
+
+  <test_depend>ament_cmake_cppcheck</test_depend>
+  <test_depend>ament_cmake_gtest</test_depend>
+  <test_depend>ament_lint_auto</test_depend>
+  <test_depend>ament_lint_common</test_depend>
+  <test_depend>launch_testing_ament_cmake</test_depend>
+  <test_depend>launch_testing</test_depend>
+  <test_depend>launch_ros</test_depend>
+  <test_depend>ament_cmake_ros</test_depend>
+  <test_depend>rmw_fastrtps_cpp</test_depend>
+  <test_depend>python3-pytest</test_depend>
+
+  <export>
+    <build_type>ament_cmake</build_type>
+  </export>
+</package>

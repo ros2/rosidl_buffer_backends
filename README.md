@@ -29,6 +29,7 @@ PyTorch conversion libraries use the same buffer infrastructure.
 - **executorch_conversions** -- C++ ExecuTorch tensor API and runtime plugin registry.
 - **executorch_conversions_cpu** -- C++ host-memory implementation.
 - **executorch_conversions_cuda** -- C++ CUDA implementation backed by `cuda_buffer`.
+- **executorch_conversions_qc** -- C++ Qualcomm implementation backed by `qc_buffer`, zero-copy with the ExecuTorch Qualcomm delegate.
 
 ## Deb build status
 

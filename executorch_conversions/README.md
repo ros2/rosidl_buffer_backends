@@ -166,6 +166,61 @@ if (ran) {
 ExecuTorch's CUDA backend refuses to run a program that uses CUDA graphs under a
 `CallerStreamGuard`, so leave the stream unset for such a program.
 
+## Qualcomm HTP
+
+With `executorch_conversions_qc`, message storage can be a `qc_buffer`
+(rpcmem / dma-buf memory that the Hexagon HTP addresses), and a program
+exported for ExecuTorch's Qualcomm delegate reads its inputs from, and writes
+its outputs into, that storage on the HTP without copies, also across
+processes. The delegate comes from `executorch_qnn_vendor`, which builds it
+against the QNN SDK installed on the device (the `qairt-*` Ubuntu packages on
+Qualcomm Linux images) and adds the external-memory registration the plugin
+uses.
+
+qc storage is host memory, so the plugin serves ExecuTorch's CPU device type,
+but it is not the default for it: name its backend to allocate a qc message.
+
+```cpp
+auto reply = executorch_conversions::allocate_tensor_msg(shape, ScalarType::Float, "qc");
+auto input = executorch_conversions::from_input_tensor_msg(received);  // received qc message
+auto output = executorch_conversions::from_output_tensor_msg(*reply);
+module->set_output(*output);
+module->forward(*input);
+```
+
+- Export the program for the device's SoC with shared buffers, and leave
+  inputs and outputs unplanned, so the runtime uses message storage:
+  `generate_qnn_executorch_compiler_spec(..., shared_buffer=True)` and
+  `MemoryPlanningPass(alloc_graph_input=False, alloc_graph_output=False)`.
+  Without `shared_buffer`, the delegate copies.
+- The plugin registers each pooled `qc_buffer` block with the delegate once
+  (`QnnExecuTorchRegisterExternalMem`) and releases the registration when
+  `qc_buffer` unmaps the block. Messages outside the pool are copied.
+  `EXECUTORCH_CONVERSIONS_QC_REGISTER=0` turns registration off.
+- The plugin loads the delegate on its first view, which also registers it
+  with the ExecuTorch runtime: load it (or make a qc view) before loading a
+  Qualcomm program's method.
+- The delegate loads the QNN libraries of the device (`libQnnHtp.so`, ...):
+  export with the same QNN SDK release. A program exported with another
+  release can fail to load.
+- Subscribers set `acceptable_buffer_backends = "any"` to receive qc messages.
+
+`colcon test` cannot export a Qualcomm program, so it skips
+`test_executorch_conversions_qc_htp`. To run it, export the program on an
+x86_64 host with ExecuTorch 1.6 and the QNN SDK of the device, then run the
+test on the device:
+
+```bash
+# On the host. ExecuTorch's x86_64 Qualcomm adapter must match the QNN SDK
+# release; the 1.6 wheel's is built for QNN 2.51.
+QNN_SDK_ROOT=<qairt> LD_LIBRARY_PATH=<qairt>/lib/x86_64-linux-clang \
+  python3 executorch_conversions/executorch_conversions_qc/test/export_scale_shift.py \
+  scale_shift.pte --soc QCS9100
+# On the device.
+EXECUTORCH_CONVERSIONS_TEST_QNN_PTE=$PWD/scale_shift.pte \
+  colcon test --packages-select executorch_conversions_qc
+```
+
 ## Limits
 
 - A message view must have a contiguous (row-major) layout, because an
@@ -302,10 +357,11 @@ EXECUTORCH_CONVERSIONS_TEST_CUDA_ADD_ONE_PTD=$dir/aoti_cuda_blob.ptd \
 
 | Role | Package |
 | --- | --- |
-| ExecuTorch provider | `executorch_vendor`, `executorch_cuda_vendor` |
+| ExecuTorch provider | `executorch_vendor`, `executorch_cuda_vendor`, `executorch_qnn_vendor` (Qualcomm delegate) |
 | Public API and plugin registry | `executorch_conversions` |
 | CPU plugin | `executorch_conversions_cpu` |
 | CUDA plugin | `executorch_conversions_cuda` |
+| Qualcomm plugin | `executorch_conversions_qc` |
 
 ## License
 

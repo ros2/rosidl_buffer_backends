@@ -17,6 +17,7 @@
 #include <cstdint>
 #include <limits>
 #include <stdexcept>
+#include <string>
 #include <utility>
 
 #include "rclcpp/rclcpp.hpp"
@@ -41,6 +42,11 @@ public:
       device_ = Device(DeviceType::CUDA);
     } else if (!device.empty()) {
       throw std::invalid_argument("device must be cpu, cuda or empty");
+    }
+    // A backend that is not the default for its device, such as qc.
+    backend_ = this->declare_parameter<std::string>("backend", "");
+    if (!backend_.empty() && !device.empty()) {
+      throw std::invalid_argument("set device or backend, not both");
     }
     this->declare_parameter<int>("max_publish_count", 0);
     this->declare_parameter<int>("publish_rate_ms", 200);
@@ -81,8 +87,11 @@ private:
       return;
     }
 
-    auto msg = executorch_conversions::allocate_tensor_msg(
-      {tensor_height_, tensor_width_, 3}, ScalarType::Byte, device_);
+    auto msg = backend_.empty() ?
+      executorch_conversions::allocate_tensor_msg(
+      {tensor_height_, tensor_width_, 3}, ScalarType::Byte, device_) :
+      executorch_conversions::allocate_tensor_msg(
+      {tensor_height_, tensor_width_, 3}, ScalarType::Byte, backend_);
 
     // ExecuTorch has no eager operators, so the frame is filled on the host and
     // copied into the message storage, which is device memory on CUDA.
@@ -109,6 +118,7 @@ private:
   rclcpp::Publisher<tensor_msgs::msg::ExperimentalTensor>::SharedPtr publisher_;
   rclcpp::TimerBase::SharedPtr timer_;
   std::optional<Device> device_;
+  std::string backend_;
   size_t count_;
   int max_publish_count_;
   int tensor_width_;
