@@ -387,8 +387,10 @@ std::unique_ptr<void, void (*)(void *)> CudaBufferBackend::from_descriptor_with_
   if (descriptor->use_ipc) {
     try {
       // The counterpart of the export switch: the descriptor names the storage
-      // kind of its buffer. A kind this build does not know, such as one from
-      // a newer publisher, is dropped like a failed import.
+      // kind of its buffer. A kind this build does not know is dropped like a
+      // failed import. The message's data was not sent, so there is no CPU
+      // path to fall back to here: the publisher has to choose it, see
+      // can_import_descriptor.
       std::unique_ptr<CudaBuffer> imported_buffer;
       switch (descriptor->storage_kind) {
         case CudaBufferDescriptor::STORAGE_KIND_VMM:
@@ -410,7 +412,7 @@ std::unique_ptr<void, void (*)(void *)> CudaBufferBackend::from_descriptor_with_
         }};
     } catch (const std::exception & e) {
       RCUTILS_LOG_WARN_NAMED("cuda_buffer_backend",
-        "IPC import failed, falling back to CPU: %s", e.what());
+        "IPC import failed, delivering an empty buffer: %s", e.what());
     }
   }
 
