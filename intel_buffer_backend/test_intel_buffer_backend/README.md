@@ -66,8 +66,8 @@ visualizer and the end-to-end test, but `openvino_pipeline_node` is skipped
 
 ### Build
 
-Follow the [build steps](../README.md#build) of the backend (registering the rosdep
-rules and running `rosdep install`), then build the sample package:
+Follow the [build steps](../README.md#build) of the backend (including
+`rosdep install`), then build the sample package:
 
 ```bash
 colcon build --symlink-install --packages-up-to test_intel_buffer_backend
@@ -104,8 +104,90 @@ capture→visualized latency. The publisher logs the delivered fps every 100 fra
 pass `camera_fixed_framerate:=true` to keep the configured rate (images may be
 darker; the camera setting is restored on exit).
 - Tested this ROS2 pipeline with UVC webcam.
-- OpenVINO models those are tested - [ssdlite_mobilenet_v2](https://docs.openvino.ai/2023.3/omz_models_model_ssdlite_mobilenet_v2.html)
-and [face-detection-retail-0004](https://docs.openvino.ai/2023.3/omz_models_model_face_detection_retail_0004.html)
+
+### Models
+
+`openvino_pipeline_node` reads two output formats: a single `[1, 1, N, 7]`
+tensor from a `DetectionOutput` op (`image_id, label, conf, x_min, y_min, x_max, y_max`),
+and the multi-output format of the TensorFlow Object Detection API (boxes,
+classes, scores, count).
+
+Tested with OpenVINO 2026.4.0 and NPU driver 1.35.0:
+
+| Model | Output | GPU | NPU |
+|---|---|---|---|
+| [face-detection-retail-0004](https://docs.openvino.ai/2023.3/omz_models_model_face_detection_retail_0004.html) (FP16, FP16-INT8) | `DetectionOutput`, `[1,1,200,7]` | yes | yes |
+| [person-vehicle-bike-detection-crossroad-1016](https://docs.openvino.ai/2023.3/omz_models_model_person_vehicle_bike_detection_crossroad_1016.html) (FP16-INT8) | `DetectionOutput`, `[1,1,200,7]` | yes | yes |
+| [ssdlite_mobilenet_v2](https://docs.openvino.ai/2023.3/omz_models_model_ssdlite_mobilenet_v2.html) (FP16) | TF Object Detection API, 4 outputs | yes | **no**: the NPU compiler fails (see below) |
+
+#### Why ssdlite_mobilenet_v2 fails on the NPU
+
+The NPU compiles the whole model ahead of time into a fixed schedule. Every
+tensor, including the intermediate ones, needs a static shape, or at least a
+small upper bound, at compile time. Setting a static input shape isn't
+enough. This conversion of ssdlite_mobilenet_v2 keeps TensorFlow's
+post-processing (`BatchMultiClassNonMaxSuppression`) as ordinary ops:
+- 90 `NonMaxSuppression` ops, one per class;
+- 180 `NonZero` ops;
+- 2 `Loop` ops;
+- a final `TopK` over up to 1917 anchors × 90 classes = 172530 candidates.
+
+How many boxes survive each step is only known at runtime. These shapes are
+data-dependent. The NPU compiler can't infer a result type for that `TopK`,
+and fails:
+
+```
+LLVM ERROR: Failed to infer result type(s):
+"IE.TopK"(...) {} : (tensor<?xf32, {bounds = ... [172530] ...}>, tensor<1xsi32>) -> ( ??? )
+```
+
+OpenVINO has two NPU compilers. `NPU_COMPILER_TYPE` selects one, and the
+default is `PREFER_PLUGIN`:
+
+| Compiler | Comes from | What happens with this model |
+|---|---|---|
+| Plugin compiler | OpenVINO | It hits an LLVM fatal error, which aborts the process (exit code -6). This can't be caught as an exception. |
+| Driver compiler (`NPU_COMPILER_TYPE=DRIVER`) | `intel-driver-compiler-npu`, the NPU driver | It rejects the model with a catchable exception (`ZE_RESULT_ERROR_INVALID_ARGUMENT`). |
+
+`HETERO:NPU,CPU` doesn't help either. With the plugin compiler, its support
+query aborts in the same way. With the driver compiler, the query reports
+every op as supported, and compiling still fails.
+
+The GPU plugin runs this model, because it executes dynamic shapes at runtime.
+
+#### What the NPU needs from a detection model
+
+- **Static shapes everywhere:** a static input shape (the node sets one for
+  the NPU), and no data-dependent shapes inside the model.
+- **Fixed-size post-processing:** the boxes are decoded and suppressed by a
+  `DetectionOutput` op, with a fixed `keep_top_k` and a fixed-size output
+  such as `[1,1,200,7]`. Unused rows are padded, with `image_id = -1`. The
+  alternative is no NMS in the model at all, with NMS done on the CPU.
+- **None of these ops:** `NonMaxSuppression` (with dynamic output),
+  `NonZero`, `Loop`/`TensorIterator`, or a `TopK` whose `k` comes from the
+  data.
+
+#### NPU-friendly models
+
+- **Open Model Zoo SSD models with `DetectionOutput`.** These are the
+  `*-detection-*` models from Intel, such as face-detection-retail-0004 and
+  person-vehicle-bike-detection-crossroad-1016 above. They meet the
+  requirements and work with this node as they are.
+- **Public SSD models converted with `DetectionOutput`.** The legacy Model
+  Optimizer can replace the TensorFlow post-processing with a single
+  `DetectionOutput` op (`--transformations_config` with
+  `ssd_support_api_v*.json`). Recent OpenVINO releases convert with `ovc`,
+  which has no such option, so use a pre-converted IR of that kind.
+- **Detectors without NMS in the graph,** such as YOLOX/YOLOv8 with a raw
+  `[1, anchors, 4+classes]` output. They compile on the NPU, and NMS runs on
+  the CPU. This node doesn't decode that format.
+
+To check a model before running it, look for these op types in the `.xml`:
+`DetectionOutput` is fine; `NonMaxSuppression`, `NonZero` and `Loop` aren't.
+
+```bash
+grep -oE 'type="(DetectionOutput|NonMaxSuppression|NonZero|Loop|TopK)"' model.xml | sort | uniq -c
+```
 
 ## End-to-end integration test
 

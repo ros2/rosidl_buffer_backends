@@ -322,8 +322,19 @@ private:
 
     {
       std::lock_guard<std::mutex> lock(model_mutex_);
-      infer_request_.set_input_tensor(input_tensor);
-      infer_request_.infer();
+      try {
+        infer_request_.set_input_tensor(input_tensor);
+        infer_request_.infer();
+      } catch (const std::exception & e) {
+        // ov::Exception: e.g. SIGINT interrupting the NPU fence wait
+        // (ZE_RESULT_NOT_READY), or a transient device error. Drop the frame
+        // rather than let the exception leave the executor and terminate.
+        if (rclcpp::ok()) {
+          RCLCPP_WARN_THROTTLE(this->get_logger(), *this->get_clock(), 5000,
+            "inference failed on %s, frame dropped: %s", device_.c_str(), e.what());
+        }
+        return;
+      }
 
       if (output_kind_ == "ssd") {
         publish_ssd_detections(msg->header, img_h, img_w);
