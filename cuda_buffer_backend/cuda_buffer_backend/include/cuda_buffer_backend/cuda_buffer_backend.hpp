@@ -35,6 +35,17 @@ namespace cuda_buffer_backend
 class CudaBufferBackend : public rosidl::BufferBackend
 {
 public:
+  /// \brief Layout version of CudaBufferDescriptor, advertised as this
+  /// backend's metadata.
+  /// \details The RMW sends a descriptor as the backend name and the message,
+  /// with no type hash, so two builds that disagree on the layout would
+  /// misread each other's descriptors. A peer that advertises "cuda" with any
+  /// other metadata, including the empty metadata of builds from before this
+  /// version, gets every message over the CPU path. Change it whenever
+  /// CudaBufferDescriptor changes. It travels in the endpoint's user data, so
+  /// it must not contain ',', ';' or '='.
+  static constexpr const char * kDescriptorVersion = "descriptor-v2";
+
   CudaBufferBackend();
   ~CudaBufferBackend() override = default;
 
@@ -65,7 +76,7 @@ public:
 
   std::string get_backend_metadata() const override
   {
-    return "";
+    return kDescriptorVersion;
   }
 
 private:
@@ -73,6 +84,11 @@ private:
 
   /// Whether a peer can import a CUDA descriptor from this process: it is in
   /// this process, or on this host with the same device and uid.
+  /// \details Storage kinds are not negotiated. A peer's ipc_capable flag
+  /// means that it can import VMM, which is the only kind. A subscriber that
+  /// is sent a descriptor it cannot import gets an empty buffer, not the CPU
+  /// path, so a second kind must come with peers advertising the kinds they
+  /// import and with a check of the buffer's kind against them.
   static bool can_import_descriptor(
     const host_endpoint_manager::LocalityInfo & peer,
     const host_endpoint_manager::HostEndpointManager & manager);
