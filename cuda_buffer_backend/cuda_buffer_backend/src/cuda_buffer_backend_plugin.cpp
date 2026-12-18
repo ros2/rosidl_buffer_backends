@@ -245,11 +245,31 @@ CudaBufferBackend::on_discovering_endpoint(
   const auto cuda = endpoint_supported_backends.find(get_backend_type());
   if (cuda == endpoint_supported_backends.end() || cuda->second != kDescriptorVersion) {
     if (cuda != endpoint_supported_backends.end()) {
-      RCUTILS_LOG_WARN_NAMED("cuda_buffer_backend",
-        "Peer on topic type '%s' uses CUDA descriptor layout '%s', this process uses '%s'; "
-        "using the CPU path for it",
-        endpoint_info.topic_type ? endpoint_info.topic_type : "",
-        cuda->second.empty() ? "(unversioned)" : cuda->second.c_str(), kDescriptorVersion);
+      const char * topic_type = endpoint_info.topic_type ? endpoint_info.topic_type : "";
+      const char * peer_version = cuda->second.empty() ? "(unversioned)" : cuda->second.c_str();
+      // The cache below only steers what this process publishes. What a
+      // publisher sends to this process is its own decision.
+      if (endpoint_info.endpoint_type == RMW_ENDPOINT_PUBLISHER && cuda->second.empty()) {
+        // A publisher from before the layout was versioned does not check it:
+        // it keeps sending descriptors in its own layout, which this process
+        // cannot read.
+        RCUTILS_LOG_ERROR_NAMED("cuda_buffer_backend",
+          "Publisher on topic type '%s' uses CUDA descriptor layout '%s', this process uses "
+          "'%s'; its CUDA messages cannot be received here. Upgrade the publisher and the "
+          "subscribers together",
+          topic_type, peer_version, kDescriptorVersion);
+      } else if (endpoint_info.endpoint_type == RMW_ENDPOINT_PUBLISHER) {
+        // A versioned publisher makes this same check, the other way round.
+        RCUTILS_LOG_WARN_NAMED("cuda_buffer_backend",
+          "Publisher on topic type '%s' uses CUDA descriptor layout '%s', this process uses "
+          "'%s'; it publishes to this process on the CPU path",
+          topic_type, peer_version, kDescriptorVersion);
+      } else {
+        RCUTILS_LOG_WARN_NAMED("cuda_buffer_backend",
+          "Subscription on topic type '%s' uses CUDA descriptor layout '%s', this process uses "
+          "'%s'; publishing to it on the CPU path",
+          topic_type, peer_version, kDescriptorVersion);
+      }
     }
     std::lock_guard<std::mutex> lock(ipc_cache_mutex_);
     ipc_decision_cache_[host_endpoint_manager::GidKey(endpoint_info.endpoint_gid)] = false;

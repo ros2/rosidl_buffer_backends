@@ -26,6 +26,8 @@
 #include <set>
 #include <string>
 #include <typeinfo>
+#include <unordered_map>
+#include <utility>
 #include <vector>
 
 #include "cuda_buffer/cuda_buffer_impl.hpp"
@@ -527,6 +529,84 @@ TEST_F(CudaBufferBackendTest, DescriptorOfUnknownStorageKindIsDropped)
       warning.find("storage kind this process cannot import") != std::string::npos;
   }
   EXPECT_TRUE(refused_by_kind) << "the descriptor was not refused for its storage kind";
+}
+
+namespace
+{
+std::vector<std::pair<int, std::string>> g_log;
+rcutils_logging_output_handler_t g_previous_log_handler = nullptr;
+
+void collect_log(
+  const rcutils_log_location_t * location, int severity, const char * name,
+  rcutils_time_point_value_t timestamp, const char * format, va_list * args)
+{
+  if (severity >= RCUTILS_LOG_SEVERITY_WARN) {
+    va_list copy;
+    va_copy(copy, *args);
+    char text[512];
+    std::vsnprintf(text, sizeof(text), format, copy);
+    va_end(copy);
+    g_log.emplace_back(severity, text);
+  }
+  g_previous_log_handler(location, severity, name, timestamp, format, args);
+}
+}  // namespace
+
+// Needs no CUDA device: the version check comes before anything else. A
+// descriptor version mismatch is reported according to who is affected. A
+// subscription gets the CPU path from this process, and so does this process
+// from a versioned publisher, which makes the same check. A publisher from
+// before the version existed does not check it and keeps sending descriptors
+// this process cannot read: that is an error that asks for both sides to be
+// upgraded together.
+TEST_F(CudaBufferBackendTest, DescriptorVersionMismatchIsReportedPerPeerKind)
+{
+  struct Case
+  {
+    rmw_endpoint_type_t endpoint_type;
+    const char * metadata;
+    int expect_severity;
+    const char * expect_text;
+  };
+  const Case cases[] = {
+    {RMW_ENDPOINT_SUBSCRIPTION, "", RCUTILS_LOG_SEVERITY_WARN,
+      "publishing to it on the CPU path"},
+    {RMW_ENDPOINT_SUBSCRIPTION, "descriptor-v0", RCUTILS_LOG_SEVERITY_WARN,
+      "publishing to it on the CPU path"},
+    {RMW_ENDPOINT_PUBLISHER, "descriptor-v0", RCUTILS_LOG_SEVERITY_WARN,
+      "it publishes to this process on the CPU path"},
+    {RMW_ENDPOINT_PUBLISHER, "", RCUTILS_LOG_SEVERITY_ERROR,
+      "Upgrade the publisher and the subscribers together"},
+  };
+
+  ASSERT_EQ(RCUTILS_RET_OK, rcutils_logging_initialize());
+  for (const Case & c : cases) {
+    rmw_topic_endpoint_info_t endpoint_info;
+    std::memset(&endpoint_info, 0, sizeof(endpoint_info));
+    endpoint_info.topic_type = "test_type";
+    endpoint_info.endpoint_type = c.endpoint_type;
+    std::memset(endpoint_info.endpoint_gid, 0x73, sizeof(endpoint_info.endpoint_gid));
+
+    std::vector<rmw_topic_endpoint_info_t> existing_endpoints;
+    std::unordered_map<std::string, std::string> supported_backends;
+    supported_backends["cuda"] = c.metadata;
+
+    g_log.clear();
+    g_previous_log_handler = rcutils_logging_get_output_handler();
+    rcutils_logging_set_output_handler(collect_log);
+    std::pair<bool, std::vector<std::set<uint32_t>>> result =
+      backend_->on_discovering_endpoint(endpoint_info, existing_endpoints, supported_backends);
+    rcutils_logging_set_output_handler(g_previous_log_handler);
+
+    const std::string label = std::string(
+      c.endpoint_type == RMW_ENDPOINT_PUBLISHER ? "publisher" : "subscription") +
+      " with metadata '" + c.metadata + "'";
+    EXPECT_FALSE(result.first) << label;
+    ASSERT_EQ(1u, g_log.size()) << label;
+    EXPECT_EQ(c.expect_severity, g_log[0].first) << label << ": " << g_log[0].second;
+    EXPECT_NE(std::string::npos, g_log[0].second.find(c.expect_text))
+      << label << ": " << g_log[0].second;
+  }
 }
 
 int main(int argc, char ** argv)
