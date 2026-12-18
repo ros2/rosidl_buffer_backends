@@ -58,7 +58,11 @@ enum class StorageKind : uint8_t
 /// obtained and released, and how producer and consumer streams are ordered
 /// against each other, is left to the subclass through the protected hooks
 /// below. VmmBuffer is the CUDA VMM implementation.
-class CUDA_BUFFER_PUBLIC CudaBuffer
+///
+/// A handle acquired from a CudaBuffer that is owned by a std::shared_ptr,
+/// as CudaBufferImpl owns its storage, shares that ownership: the buffer, and
+/// its device memory, live until the last such handle is released.
+class CUDA_BUFFER_PUBLIC CudaBuffer : public std::enable_shared_from_this<CudaBuffer>
 {
 public:
   virtual ~CudaBuffer();
@@ -120,6 +124,11 @@ private:
   friend class WriteHandle;
 
   void finalize_write_handle_locked() const;
+
+  /// The owner a handle holds: a share of this buffer's ownership if it is
+  /// owned by a std::shared_ptr, otherwise a pointer that owns nothing, and
+  /// the handle must then be released before the buffer is destroyed.
+  std::shared_ptr<const CudaBuffer> handle_owner() const;
 
   size_t size_{0};
   int device_id_{0};

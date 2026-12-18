@@ -92,10 +92,11 @@ public:
 
   /// \brief Resize to \p n elements, keeping the leading elements that fit.
   /// \details Replaces the underlying CudaBuffer unless \p n equals the current
-  /// size. That invalidates every ReadHandle and WriteHandle obtained from this
-  /// object, and the reference returned by get_cuda_buffer(), in the same way
-  /// that resizing a std::vector invalidates its iterators. Release all handles
-  /// before calling this.
+  /// size. That invalidates the reference returned by get_cuda_buffer(), in the
+  /// same way that resizing a std::vector invalidates its iterators.
+  /// ReadHandles and WriteHandles obtained before stay valid, since they share
+  /// ownership of the replaced CudaBuffer, but they refer to that storage, not
+  /// to the new one.
   void resize(size_t n)
   {
     if (n == size_) {
@@ -107,7 +108,7 @@ public:
       return;
     }
 
-    std::unique_ptr<CudaBuffer> new_buffer = CudaBuffer::allocate(n * sizeof(T));
+    std::shared_ptr<CudaBuffer> new_buffer = CudaBuffer::allocate(n * sizeof(T));
 
     if (size_ > 0 && cuda_buffer_->size() > 0) {
       cudaStream_t s = stream_ ? stream_ : get_internal_stream();
@@ -124,8 +125,9 @@ public:
   }
 
   /// \brief Release the storage and become empty.
-  /// \details Invalidates outstanding handles and the reference returned by
-  /// get_cuda_buffer(), as resize() does. Release all handles before calling this.
+  /// \details Invalidates the reference returned by get_cuda_buffer(), as
+  /// resize() does. Outstanding handles keep the released storage alive until
+  /// they are released.
   void clear()
   {
     cuda_buffer_ = CudaBuffer::allocate(0);
@@ -195,8 +197,10 @@ public:
 
 private:
   size_t size_;
-  /// Never null; an empty buffer stands in when there is no storage.
-  std::unique_ptr<CudaBuffer> cuda_buffer_;
+  /// Never null; an empty buffer stands in when there is no storage. Shared
+  /// with the handles acquired from it, so that resize() and clear() can
+  /// replace it while handles are outstanding.
+  std::shared_ptr<CudaBuffer> cuda_buffer_;
   cudaStream_t stream_{nullptr};
 };
 

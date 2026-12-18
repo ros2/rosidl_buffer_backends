@@ -45,7 +45,7 @@ ReadHandle CudaBuffer::get_read_handle(cudaStream_t stream) const
 
   wait_for_write(stream);
 
-  return ReadHandle(device_ptr(), this, stream);
+  return ReadHandle(device_ptr(), handle_owner(), stream);
 }
 
 WriteHandle CudaBuffer::get_write_handle(cudaStream_t stream)
@@ -70,7 +70,19 @@ WriteHandle CudaBuffer::get_write_handle(cudaStream_t stream)
   if (!handle_state_) {handle_state_ = std::make_shared<HandleState>();}
   handle_state_->state = HandleState::State::InUse;
   handle_state_->write_stream = stream;
-  return WriteHandle(device_ptr(), this, stream, handle_state_);
+  return WriteHandle(device_ptr(), handle_owner(), stream, handle_state_);
+}
+
+std::shared_ptr<const CudaBuffer> CudaBuffer::handle_owner() const
+{
+  std::shared_ptr<const CudaBuffer> owner = weak_from_this().lock();
+  if (owner) {
+    return owner;
+  }
+  // Not owned by a shared_ptr, for example a CudaBuffer::allocate() result
+  // that has not been handed to a CudaBufferImpl yet. The aliasing
+  // constructor with an empty owner gives a pointer that keeps nothing alive.
+  return std::shared_ptr<const CudaBuffer>(std::shared_ptr<const CudaBuffer>(), this);
 }
 
 void CudaBuffer::finalize_write_handle() const
@@ -104,7 +116,7 @@ void WriteHandle::release() noexcept
 {
   if (!state_) {return;}
   std::lock_guard<std::mutex> lock(state_->mtx);
-  // A finalized write no longer refers to its buffer, which may be gone by now.
+  // A finalized write has already been signalled, on publish for example.
   if (state_->state == HandleState::State::Finalized) {return;}
   cudaStream_t ws = state_->write_stream ? state_->write_stream : stream_;
   if (owner_ && cuda_is_stream_usable(ws)) {

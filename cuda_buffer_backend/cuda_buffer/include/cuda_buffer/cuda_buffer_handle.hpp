@@ -64,9 +64,11 @@ struct HandleState
 /// device pointer. On destruction the handle tells the buffer that the read
 /// has been enqueued, so the buffer can keep the memory alive until
 /// that work completes.
-/// Must not outlive the CudaBuffer that created it. CudaBufferImpl::resize()
-/// and CudaBufferImpl::clear() replace that CudaBuffer, so the handle must be
-/// released before either is called.
+/// The handle shares ownership of a CudaBuffer that is owned by a
+/// std::shared_ptr, as the one in a CudaBufferImpl is. It therefore stays
+/// valid when CudaBufferImpl::resize() or CudaBufferImpl::clear() replaces
+/// that CudaBuffer, but it then refers to the replaced storage, not to the new
+/// one. A handle from a CudaBuffer owned in any other way must not outlive it.
 class ReadHandle
 {
 public:
@@ -75,7 +77,7 @@ public:
   ReadHandle & operator=(const ReadHandle &) = delete;
 
   ReadHandle(ReadHandle && other) noexcept
-  : data_ptr_(other.data_ptr_), owner_(other.owner_), stream_(other.stream_),
+  : data_ptr_(other.data_ptr_), owner_(std::move(other.owner_)), stream_(other.stream_),
     promoted_buffer_(std::move(other.promoted_buffer_))
   {
     other.data_ptr_ = nullptr;
@@ -88,7 +90,7 @@ public:
     if (this != &other) {
       release();
       data_ptr_ = other.data_ptr_;
-      owner_ = other.owner_;
+      owner_ = std::move(other.owner_);
       stream_ = other.stream_;
       promoted_buffer_ = std::move(other.promoted_buffer_);
       other.data_ptr_ = nullptr;
@@ -126,14 +128,14 @@ private:
 
   explicit ReadHandle(
     const uint8_t * data_ptr,
-    const CudaBuffer * owner,
+    std::shared_ptr<const CudaBuffer> owner,
     cudaStream_t stream)
-  : data_ptr_(data_ptr), owner_(owner), stream_(stream)
+  : data_ptr_(data_ptr), owner_(std::move(owner)), stream_(stream)
   {
   }
 
   const uint8_t * data_ptr_{nullptr};
-  const CudaBuffer * owner_{nullptr};
+  std::shared_ptr<const CudaBuffer> owner_{nullptr};
   cudaStream_t stream_{nullptr};
   std::shared_ptr<rosidl::Buffer<uint8_t>> promoted_buffer_{};
 };
@@ -144,10 +146,11 @@ private:
 /// mutable device pointer and, on destruction, tells the buffer that the
 /// producer's work has been enqueued, making later ReadHandles wait for the
 /// correct CUDA stream work. Only one write handle may be active for a buffer.
-/// Must not outlive the CudaBuffer that created it, unless the write was
-/// already finalized (for example by publishing the buffer). CudaBufferImpl::resize()
-/// and CudaBufferImpl::clear() replace that CudaBuffer, so the handle must be
-/// released before either is called.
+/// Ownership of the CudaBuffer is shared as for ReadHandle, so the handle
+/// stays valid across CudaBufferImpl::resize() and CudaBufferImpl::clear(),
+/// and then refers to the replaced storage. A handle from a CudaBuffer owned
+/// in any other way must not outlive it unless the write was already
+/// finalized (for example by publishing the buffer).
 class WriteHandle
 {
 public:
@@ -155,7 +158,7 @@ public:
   WriteHandle & operator=(const WriteHandle &) = delete;
 
   WriteHandle(WriteHandle && other) noexcept
-  : data_ptr_(other.data_ptr_), owner_(other.owner_),
+  : data_ptr_(other.data_ptr_), owner_(std::move(other.owner_)),
     stream_(other.stream_), state_(std::move(other.state_)),
     promoted_buffer_(std::move(other.promoted_buffer_))
   {
@@ -169,7 +172,7 @@ public:
     if (this != &other) {
       release();
       data_ptr_ = other.data_ptr_;
-      owner_ = other.owner_;
+      owner_ = std::move(other.owner_);
       stream_ = other.stream_;
       state_ = std::move(other.state_);
       promoted_buffer_ = std::move(other.promoted_buffer_);
@@ -208,16 +211,16 @@ private:
 
   explicit WriteHandle(
     uint8_t * data_ptr,
-    const CudaBuffer * owner,
+    std::shared_ptr<const CudaBuffer> owner,
     cudaStream_t stream,
     std::shared_ptr<HandleState> state)
-  : data_ptr_(data_ptr), owner_(owner), stream_(stream),
-    state_(state)
+  : data_ptr_(data_ptr), owner_(std::move(owner)), stream_(stream),
+    state_(std::move(state))
   {
   }
 
   uint8_t * data_ptr_{nullptr};
-  const CudaBuffer * owner_{nullptr};
+  std::shared_ptr<const CudaBuffer> owner_{nullptr};
   cudaStream_t stream_{nullptr};
   std::shared_ptr<HandleState> state_{nullptr};
   std::shared_ptr<rosidl::Buffer<uint8_t>> promoted_buffer_{};

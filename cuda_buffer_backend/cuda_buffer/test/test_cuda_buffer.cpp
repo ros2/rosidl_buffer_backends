@@ -27,6 +27,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
+#include <memory>
 #include <set>
 #include <stdexcept>
 #include <string>
@@ -321,6 +322,127 @@ TEST_F(CudaBufferTest, Resize_PreservesPrefix)
   for (size_t i = 0; i < N; ++i) {
     EXPECT_EQ(static_cast<uint8_t>((88 + i) % 256), result[i])
       << "Resize prefix mismatch at index " << i;
+  }
+}
+
+// resize() and clear() replace the CudaBuffer of a CudaBufferImpl. A handle
+// acquired before shares ownership of the replaced one: it stays usable, it
+// can be released without touching freed memory, and the replaced storage is
+// freed when the last handle goes.
+TEST_F(CudaBufferTest, ReadHandleHeldAcrossClear_KeepsStorageAlive)
+{
+  constexpr size_t N = 256;
+  rosidl::Buffer<uint8_t> buffer;
+  allocate_buffer(buffer, N);
+  auto * impl = cuda_buffer_backend::detail::cuda_impl_of(buffer);
+  {
+    cuda_buffer_backend::WriteHandle wh =
+      cuda_buffer_backend::from_output_buffer(buffer, stream1_);
+    write_pattern(wh.get_ptr(), N, 11, stream1_);
+  }
+  std::weak_ptr<const cuda_buffer_backend::CudaBuffer> replaced =
+    impl->get_cuda_buffer().weak_from_this();
+
+  {
+    cuda_buffer_backend::ReadHandle rh =
+      cuda_buffer_backend::from_input_buffer(buffer, stream2_);
+    impl->clear();
+    EXPECT_EQ(0u, impl->size());
+    EXPECT_FALSE(replaced.expired());
+
+    std::vector<uint8_t> result = read_to_host(rh.get_ptr(), N, stream2_);
+    for (size_t i = 0; i < N; ++i) {
+      ASSERT_EQ(static_cast<uint8_t>((11 + i) % 256), result[i]) << "at index " << i;
+    }
+  }
+  EXPECT_TRUE(replaced.expired());
+}
+
+TEST_F(CudaBufferTest, ReadHandleHeldAcrossResize_KeepsStorageAlive)
+{
+  constexpr size_t N = 256;
+  rosidl::Buffer<uint8_t> buffer;
+  allocate_buffer(buffer, N);
+  auto * impl = cuda_buffer_backend::detail::cuda_impl_of(buffer);
+  {
+    cuda_buffer_backend::WriteHandle wh =
+      cuda_buffer_backend::from_output_buffer(buffer, stream1_);
+    write_pattern(wh.get_ptr(), N, 22, stream1_);
+  }
+  std::weak_ptr<const cuda_buffer_backend::CudaBuffer> replaced =
+    impl->get_cuda_buffer().weak_from_this();
+
+  {
+    cuda_buffer_backend::ReadHandle rh =
+      cuda_buffer_backend::from_input_buffer(buffer, stream2_);
+    impl->set_stream(nullptr);
+    impl->resize(N * 2);
+    EXPECT_EQ(N * 2, impl->size());
+    EXPECT_FALSE(replaced.expired());
+    EXPECT_NE(rh.get_ptr(), impl->get_cuda_buffer().get_device_ptr());
+
+    std::vector<uint8_t> result = read_to_host(rh.get_ptr(), N, stream2_);
+    for (size_t i = 0; i < N; ++i) {
+      ASSERT_EQ(static_cast<uint8_t>((22 + i) % 256), result[i]) << "at index " << i;
+    }
+  }
+  EXPECT_TRUE(replaced.expired());
+
+  // The new storage got the old contents.
+  cuda_buffer_backend::ReadHandle rh = impl->get_cuda_buffer().get_read_handle(stream2_);
+  std::vector<uint8_t> result = read_to_host(rh.get_ptr(), N, stream2_);
+  for (size_t i = 0; i < N; ++i) {
+    ASSERT_EQ(static_cast<uint8_t>((22 + i) % 256), result[i]) << "at index " << i;
+  }
+}
+
+TEST_F(CudaBufferTest, WriteHandleHeldAcrossClear_KeepsStorageAlive)
+{
+  constexpr size_t N = 256;
+  rosidl::Buffer<uint8_t> buffer;
+  allocate_buffer(buffer, N);
+  auto * impl = cuda_buffer_backend::detail::cuda_impl_of(buffer);
+  std::weak_ptr<const cuda_buffer_backend::CudaBuffer> replaced =
+    impl->get_cuda_buffer().weak_from_this();
+
+  {
+    cuda_buffer_backend::WriteHandle wh =
+      cuda_buffer_backend::from_output_buffer(buffer, stream1_);
+    impl->clear();
+    EXPECT_EQ(0u, impl->size());
+    EXPECT_FALSE(replaced.expired());
+
+    // Still writable: the handle keeps the storage alive.
+    write_pattern(wh.get_ptr(), N, 33, stream1_);
+    std::vector<uint8_t> result = read_to_host(wh.get_ptr(), N, stream1_);
+    for (size_t i = 0; i < N; ++i) {
+      ASSERT_EQ(static_cast<uint8_t>((33 + i) % 256), result[i]) << "at index " << i;
+    }
+  }
+  EXPECT_TRUE(replaced.expired());
+
+  // The cleared impl is usable again.
+  impl->resize(N);
+  cuda_buffer_backend::WriteHandle wh = cuda_buffer_backend::from_output_buffer(buffer, stream1_);
+  EXPECT_NE(nullptr, wh.get_ptr());
+}
+
+// A CudaBuffer that no shared_ptr owns, such as a CudaBuffer::allocate()
+// result, still hands out handles. They own nothing, as before.
+TEST_F(CudaBufferTest, HandlesFromUnsharedBuffer_OwnNothing)
+{
+  constexpr size_t N = 64;
+  std::unique_ptr<cuda_buffer_backend::CudaBuffer> storage =
+    cuda_buffer_backend::CudaBuffer::allocate(N);
+  {
+    cuda_buffer_backend::WriteHandle wh = storage->get_write_handle(stream1_);
+    write_pattern(wh.get_ptr(), N, 44, stream1_);
+  }
+  EXPECT_TRUE(storage->weak_from_this().expired());
+  cuda_buffer_backend::ReadHandle rh = storage->get_read_handle(stream1_);
+  std::vector<uint8_t> result = read_to_host(rh.get_ptr(), N, stream1_);
+  for (size_t i = 0; i < N; ++i) {
+    ASSERT_EQ(static_cast<uint8_t>((44 + i) % 256), result[i]) << "at index " << i;
   }
 }
 
