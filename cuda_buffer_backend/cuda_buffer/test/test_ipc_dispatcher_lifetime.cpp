@@ -20,6 +20,7 @@
 #include <vector>
 
 #include "cuda_buffer/cuda_buffer_ipc_manager.hpp"
+#include "cuda_buffer/cuda_memory_pool.hpp"
 #include "gtest/gtest.h"
 
 namespace
@@ -55,4 +56,22 @@ TEST(CudaIPCDispatcher, SharedWorkerStopsWithLastManagerAndCanRestart)
     managers.clear();
     ASSERT_TRUE(wait_for_thread_count(original)) << "IPC worker survived its last owner";
   }
+}
+
+TEST(CudaMemoryPool, ShutdownWithAbandonedSubscriber)
+{
+  using namespace std::chrono_literals;
+  auto pool = std::make_shared<cuda_buffer_backend::CudaMemoryPool>();
+  if (pool->create() != CUDA_SUCCESS || !pool->is_ipc_capable()) {
+    GTEST_SKIP() << "CUDA VMM IPC unavailable";
+  }
+  auto * block = pool->allocate(4096);
+  ASSERT_NE(block, nullptr);
+  ASSERT_NE(block->ipc_meta, nullptr);
+  pool->assign_uid(block);
+  block->ipc_meta->refcount.fetch_add(1);
+  pool->free(block);
+  const auto start = std::chrono::steady_clock::now();
+  pool.reset();
+  EXPECT_LT(std::chrono::steady_clock::now() - start, 5s);
 }

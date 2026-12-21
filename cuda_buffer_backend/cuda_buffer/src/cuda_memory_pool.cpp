@@ -31,6 +31,7 @@ namespace cuda_buffer_backend
 
 CudaMemoryPool::~CudaMemoryPool()
 {
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
   for (;; ) {
     bool all_ready = true;
     {
@@ -45,9 +46,15 @@ CudaMemoryPool::~CudaMemoryPool()
     if (all_ready) {
       break;
     }
+    if (std::chrono::steady_clock::now() >= deadline) {
+      RCUTILS_LOG_WARN_NAMED("cuda_memory_pool",
+        "Timed out waiting for subscribers during shutdown; releasing publisher mappings");
+      break;
+    }
     std::this_thread::sleep_for(std::chrono::milliseconds(1));
   }
 
+  ipc_manager_.reset();
   std::lock_guard<std::mutex> lock(mutex_);
   for (auto & block : all_blocks_) {
     if (block->ipc_meta) {
