@@ -26,8 +26,8 @@ namespace qc_buffer_backend
 /// \brief Internal RAII holder for a single ION/dma-buf allocation.
 ///
 /// Two construction paths:
-///   kRpcmem (default): publisher allocates via rpcmem_alloc; reset() calls
-///                      rpcmem_free.
+///   kRpcmem (default): publisher allocates via QcBufferPool (rpcmem); reset()
+///                      returns the block to the pool.
 ///   kMmap: cross-process subscriber receives a dma-buf fd via SCM_RIGHTS and
 ///          mmap()s it; reset() calls munmap() + close(fd).
 class QC_BUFFER_PUBLIC QcBuffer
@@ -35,7 +35,8 @@ class QC_BUFFER_PUBLIC QcBuffer
 public:
   QcBuffer() = default;
 
-  /// Allocate \p byte_size bytes via rpcmem. Throws QcError on failure.
+  /// Allocate \p byte_size bytes via rpcmem, reusing an idle block from
+  /// QcBufferPool when one is available. Throws QcError on failure.
   explicit QcBuffer(size_t byte_size);
 
   /// Cross-process subscriber path: adopt an externally mmap-ed pointer and
@@ -67,6 +68,7 @@ private:
   int fd_{-1};
   size_t size_{0};
   uint64_t uid_{0};
+  int baseline_refcount_{-1};
   Origin origin_{Origin::kRpcmem};
 };
 
