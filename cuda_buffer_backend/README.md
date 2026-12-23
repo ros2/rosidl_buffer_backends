@@ -26,6 +26,23 @@ colcon build --symlink-install --packages-up-to cuda_buffer_backend cuda_buffer_
 source install/setup.sh
 ```
 
+## Install from Debian packages (optional)
+
+Instead of building from source, you can install the backend with `apt`. Python
+users also need `cuda_buffer_py`:
+
+```bash
+sudo apt install ros-$ROS_DISTRO-cuda-buffer-backend
+# Python
+sudo apt install ros-$ROS_DISTRO-cuda-buffer-py
+```
+
+> [!NOTE]
+> `cuda_buffer` needs the NVIDIA driver library (>= 580.65.06) and pulls it in as
+> an `apt` dependency. If your driver was not installed with `apt` (for example,
+> in a container), add `--no-install-recommends` to avoid a conflicting
+> installation.
+
 ## Test
 
 ```bash
