@@ -1,7 +1,7 @@
 <?xml version="1.0"?>
 <package format="3">
   <name>torch_conversions_cpu</name>
-  <version>0.1.2</version>
+  <version>0.1.3</version>
   <description>CPU plugin for the Torch conversion registry.</description>
   <maintainer email="yuankunz@nvidia.com">Yuankun Zhu</maintainer>
   <license>Apache-2.0</license>

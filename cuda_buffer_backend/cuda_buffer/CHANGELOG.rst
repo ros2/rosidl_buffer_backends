@@ -2,8 +2,8 @@
 Changelog for package cuda_buffer
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-Forthcoming
------------
+0.1.3 (2026-12-23)
+------------------
 * Split CudaBuffer into an abstract base and a VmmBuffer backend (`#38 <https://github.com/ros2/rosidl_buffer_backends/issues/38>`_)
 * Refactor torch_conversions to use plugin interface and add torch_conversions_py (`#11 <https://github.com/ros2/rosidl_buffer_backends/issues/11>`_)
 * Improve CUDA event lifecycle and cross-container IPC (`#9 <https://github.com/ros2/rosidl_buffer_backends/issues/9>`_)

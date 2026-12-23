@@ -2,8 +2,8 @@
 Changelog for package cuda_buffer_backend_msgs
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-Forthcoming
------------
+0.1.3 (2026-12-23)
+------------------
 * Split CudaBuffer into an abstract base and a VmmBuffer backend (`#38 <https://github.com/ros2/rosidl_buffer_backends/issues/38>`_)
 * Upgrade publishers and subscribers that share CUDA buffers between processes together. A 0.1.3
   subscriber cannot read CUDA messages from a 0.1.2 publisher, and with Fast DDS it aborts on the

@@ -2,7 +2,7 @@
 <?xml-model href="http://download.ros.org/schema/package_format3.xsd" schematypens="http://www.w3.org/2001/XMLSchema"?>
 <package format="3">
   <name>executorch_cuda_vendor</name>
-  <version>0.1.2</version>
+  <version>0.1.3</version>
   <description>ExecuTorch 1.6 C++ runtime with its CUDA backend, reused from an installed wheel or taken from the pinned PyPI wheel.</description>
 
   <maintainer email="anthony@shoumikh.in">Anthony Shoumikhin</maintainer>

@@ -1,7 +1,7 @@
 <?xml version="1.0"?>
 <package format="3">
   <name>executorch_conversions_cpu</name>
-  <version>0.1.2</version>
+  <version>0.1.3</version>
   <description>CPU plugin for the ExecuTorch conversion registry.</description>
   <maintainer email="anthony@shoumikh.in">Anthony Shoumikhin</maintainer>
   <license>Apache-2.0</license>

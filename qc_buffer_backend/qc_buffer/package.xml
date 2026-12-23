@@ -2,7 +2,7 @@
 <?xml-model href="http://download.ros.org/schema/package_format3.xsd" schematypens="http://www.w3.org/2001/XMLSchema"?>
 <package format="3">
   <name>qc_buffer</name>
-  <version>0.1.2</version>
+  <version>0.1.3</version>
   <description>ION/dma-buf backed rosidl::Buffer storage for Qualcomm platforms,
   providing CPU-accessible memory that can be shared zero-copy with the HTP
   via a dma-buf fd.</description>
