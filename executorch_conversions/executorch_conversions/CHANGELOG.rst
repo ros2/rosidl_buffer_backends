@@ -1,0 +1,8 @@
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+Changelog for package executorch_conversions
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+Forthcoming
+-----------
+* Add executorch_conversions and the ExecuTorch vendor packages (`#36 <https://github.com/ros2/rosidl_buffer_backends/issues/36>`_)
+* Contributors: Anthony Shoumikhin

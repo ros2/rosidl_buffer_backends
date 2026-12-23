@@ -2,6 +2,11 @@
 Changelog for package libtorch_vendor
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
+Forthcoming
+-----------
+* Refactor torch_conversions to use plugin interface and add torch_conversions_py (`#11 <https://github.com/ros2/rosidl_buffer_backends/issues/11>`_)
+* Contributors: Yuankun Zhu
+
 0.1.2 (2026-06-05)
 ------------------
 * Add tegra support (`#3 <https://github.com/ros2/rosidl_buffer_backends/issues/3>`_)

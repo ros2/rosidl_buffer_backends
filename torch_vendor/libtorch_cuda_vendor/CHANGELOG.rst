@@ -1,8 +1,9 @@
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 Changelog for package libtorch_cuda_vendor
-^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-0.1.2 (2026-06-05)
-------------------
+Forthcoming
+-----------
 * Add the CUDA LibTorch provider.
-* Contributors: Yuankun Zhu, yuanknv
+* Refactor torch_conversions to use plugin interface and add torch_conversions_py (`#11 <https://github.com/ros2/rosidl_buffer_backends/issues/11>`_)
+* Contributors: Yuankun Zhu
