@@ -57,22 +57,27 @@ inline cudaStream_t get_internal_stream()
 ///
 /// CudaBufferImpl is the typed, rosidl-facing view of a CudaBuffer. It is the
 /// same class for every storage kind: where the device memory comes from is
-/// decided by the CudaBuffer it owns.
+/// decided by the CudaBuffer it owns. It remembers which kind it was asked
+/// for, so resize(), clear() and clone() keep using that kind even across
+/// an empty state.
 template<typename T>
 class CudaBufferImpl : public rosidl::BufferImplBase<T>
 {
 public:
   CudaBufferImpl()
-  : size_(0), cuda_buffer_(CudaBuffer::allocate(0)) {}
+  : size_(0), kind_(default_storage_kind()), cuda_buffer_(CudaBuffer::allocate(0)) {}
 
-  explicit CudaBufferImpl(size_t size)
-  : size_(size), cuda_buffer_(CudaBuffer::allocate(size * sizeof(T))) {}
+  /// \brief Allocate \p size elements of the storage kind \p kind.
+  explicit CudaBufferImpl(size_t size, StorageKind kind = default_storage_kind())
+  : size_(size), kind_(kind), cuda_buffer_(CudaBuffer::allocate(size * sizeof(T), kind)) {}
 
   /// \brief Adopt existing storage, for example a buffer imported from another process.
   /// \throws std::invalid_argument if \p buffer is null. Use the default
   /// constructor for an empty CudaBufferImpl.
   explicit CudaBufferImpl(std::unique_ptr<CudaBuffer> buffer, size_t size)
-  : size_(size), cuda_buffer_(std::move(buffer))
+  : size_(size),
+    kind_(buffer ? buffer->storage_kind() : kDefaultStorageKind),
+    cuda_buffer_(std::move(buffer))
   {
     if (!cuda_buffer_) {
       throw std::invalid_argument("CudaBufferImpl: cannot adopt a null CudaBuffer");
@@ -108,7 +113,7 @@ public:
       return;
     }
 
-    std::shared_ptr<CudaBuffer> new_buffer = CudaBuffer::allocate(n * sizeof(T));
+    std::shared_ptr<CudaBuffer> new_buffer = CudaBuffer::allocate(n * sizeof(T), kind_);
 
     if (size_ > 0 && cuda_buffer_->size() > 0) {
       cudaStream_t s = stream_ ? stream_ : get_internal_stream();
@@ -153,7 +158,7 @@ public:
 
   std::unique_ptr<rosidl::BufferImplBase<T>> clone() const override
   {
-    auto copy = std::make_unique<CudaBufferImpl<T>>(size_);
+    auto copy = std::make_unique<CudaBufferImpl<T>>(size_, kind_);
 
     if (size_ > 0 && cuda_buffer_->size() > 0) {
       cudaStream_t s = stream_ ? stream_ : get_internal_stream();
@@ -167,6 +172,10 @@ public:
     return copy;
   }
 
+  /// \brief The storage kind this buffer allocates.
+  /// \details For adopted storage, the kind of that storage.
+  StorageKind storage_kind() const {return kind_;}
+
   CudaBuffer & get_cuda_buffer() {return *cuda_buffer_;}
   const CudaBuffer & get_cuda_buffer() const {return *cuda_buffer_;}
 
@@ -179,6 +188,8 @@ public:
     return cuda_buffer_backend::get_or_create_global_pool();
   }
 
+  /// \brief Whether the VMM pool can share blocks with another process.
+  /// \details Creates the VMM pool. The plugin uses importable_storage_kinds() instead.
   static bool is_pool_ipc_capable()
   {
     // With no usable CUDA device the pool cannot be created. That is "not IPC
@@ -197,6 +208,7 @@ public:
 
 private:
   size_t size_;
+  StorageKind kind_;
   /// Never null; an empty buffer stands in when there is no storage. Shared
   /// with the handles acquired from it, so that resize() and clear() can
   /// replace it while handles are outstanding.
